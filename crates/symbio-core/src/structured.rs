@@ -402,15 +402,22 @@ pub fn reduce(g: &mut Graph, id: Id, a: &Assumptions) -> Result<Id> {
             let mut local = a.clone();
             local.remove(&variable);
             let body = algebra::simplify(g, body, &local)?;
-            let primitive = primitive(g, body, &variable)?;
             if let (Some(l), Some(u)) = (lower, upper) {
                 let l = algebra::simplify(g, l, a)?;
                 let u = algebra::simplify(g, u, a)?;
+                if let Some(result) = reciprocal_power_integral(g, body, &variable, l, u)? {
+                    return Ok(result);
+                }
+                if let Some(result) = linear_factor_integral(g, body, &variable, l, u)? {
+                    return Ok(result);
+                }
+                let primitive = primitive(g, body, &variable)?;
                 let left = substitute(g, primitive, &variable, l)?;
                 let right = substitute(g, primitive, &variable, u)?;
                 let result = g.intern(Node::Sub(right, left))?;
                 algebra::simplify(g, result, a)
             } else {
+                let primitive = primitive(g, body, &variable)?;
                 algebra::simplify(g, primitive, a)
             }
         }
@@ -451,6 +458,207 @@ pub fn reduce(g: &mut Graph, id: Id, a: &Assumptions) -> Result<Id> {
         }
         _ => Err(Error::Unsupported("structured operator".into())),
     }
+}
+
+// Evaluate c/(a*x+b)^n only when rational endpoints certify that the
+// entire integration interval lies on one side of the pole.
+fn reciprocal_power_integral(
+    g: &mut Graph,
+    body: Id,
+    variable: &str,
+    lower: Id,
+    upper: Id,
+) -> Result<Option<Id>> {
+    let (coefficient, base, exponent, sign) = match g.nodes[body] {
+        Node::Div(numerator, denominator) => match g.nodes[denominator] {
+            Node::Pow(base, exponent) => (g.value(numerator), base, Some(exponent), 1),
+            _ => (g.value(numerator), denominator, None, 1),
+        },
+        Node::Pow(base, exponent) => (
+            Some(Rational::from_integer(1.into())),
+            base,
+            Some(exponent),
+            -1,
+        ),
+        _ => return Ok(None),
+    };
+    let power = if let Some(exponent) = exponent {
+        let Some(power) = g
+            .value(exponent)
+            .filter(|power| power.is_integer())
+            .and_then(|power| power.to_i32())
+            .and_then(|power| power.checked_mul(sign))
+            .filter(|power| (1..=32).contains(power))
+        else {
+            return Ok(None);
+        };
+        power
+    } else {
+        1
+    };
+    let Some(coefficient) = coefficient else {
+        return Ok(None);
+    };
+    let affine = match algebra::polynomial(g, base, variable, 0) {
+        Ok(affine) if affine.keys().next_back() == Some(&1) => affine,
+        Ok(_) | Err(Error::Unsupported(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (Some(lower), Some(upper)) = (g.value(lower), g.value(upper)) else {
+        return Err(Error::Unsupported(
+            "rational bounds required to exclude the pole".into(),
+        ));
+    };
+    let slope = &affine[&1];
+    if slope.is_zero() {
+        return Ok(None);
+    }
+    let intercept = affine.get(&0).cloned().unwrap_or_else(Rational::zero);
+    let (left, right) = (slope * lower + &intercept, slope * upper + intercept);
+    exclude_pole(&left, &right)?;
+    if power == 1 {
+        return logarithmic_term(g, coefficient / slope, left, right).map(Some);
+    }
+    let exponent = 1 - power;
+    let divisor = slope * Rational::from_integer(exponent.into());
+    g.rat(coefficient * (right.pow(exponent) - left.pow(exponent)) / divisor)
+        .map(Some)
+}
+
+fn exclude_pole(lower: &Rational, upper: &Rational) -> Result<()> {
+    if lower.is_zero() || upper.is_zero() || lower.is_positive() != upper.is_positive() {
+        return Err(Error::Domain("integration interval contains a pole".into()));
+    }
+    Ok(())
+}
+
+// Same-sign endpoints make upper / lower equal to |upper| / |lower|.
+fn logarithmic_term(
+    g: &mut Graph,
+    coefficient: Rational,
+    lower: Rational,
+    upper: Rational,
+) -> Result<Id> {
+    if coefficient.is_zero() || lower == upper {
+        return g.number(0);
+    }
+    let ratio = g.rat(upper / lower)?;
+    let logarithm = g.intern(Node::Call("log".into(), ratio))?;
+    let factor = g.rat(coefficient)?;
+    let product = g.intern(Node::Mul(factor, logarithm))?;
+    algebra::simplify(g, product, &Assumptions::new())
+}
+
+fn linear_factor_integral(
+    g: &mut Graph,
+    body: Id,
+    variable: &str,
+    lower: Id,
+    upper: Id,
+) -> Result<Option<Id>> {
+    let Node::Div(numerator, denominator) = g.nodes[body] else {
+        return Ok(None);
+    };
+    let Node::Mul(first, second) = g.nodes[denominator] else {
+        return Ok(None);
+    };
+    let affine = |id| match algebra::polynomial(g, id, variable, 0) {
+        Ok(poly)
+            if poly
+                .last_key_value()
+                .is_some_and(|(degree, slope)| *degree == 1 && !slope.is_zero()) =>
+        {
+            Ok(Some((
+                poly[&1].clone(),
+                poly.get(&0).cloned().unwrap_or_else(Rational::zero),
+            )))
+        }
+        Ok(_) | Err(Error::Unsupported(_)) => Ok(None),
+        Err(error) => Err(error),
+    };
+    const MAX_FACTORS: usize = 32;
+    let mut factors = Vec::with_capacity(MAX_FACTORS);
+    let mut pending = vec![second, first];
+    while let Some(factor) = pending.pop() {
+        if let Some(coefficients) = affine(factor)? {
+            factors.push(coefficients);
+        } else if let Node::Mul(left, right) = g.nodes[factor] {
+            if factors.len() + pending.len() + 2 > MAX_FACTORS {
+                return Ok(None);
+            }
+            // Visit the factors in source order regardless of grouping.
+            pending.extend([right, left]);
+        } else {
+            return Ok(None);
+        }
+    }
+    let mut poles = Vec::with_capacity(factors.len());
+    for (slope, intercept) in &factors {
+        let pole = -intercept / slope;
+        if poles.contains(&pole) {
+            return Ok(None);
+        }
+        poles.push(pole);
+    }
+    let mut remainder = match algebra::polynomial(g, numerator, variable, 0) {
+        Ok(poly) => poly,
+        Err(Error::Unsupported(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (Some(lower), Some(upper)) = (g.value(lower), g.value(upper)) else {
+        return Err(Error::Unsupported(
+            "rational bounds required to exclude the poles".into(),
+        ));
+    };
+    let endpoints = poles
+        .iter()
+        .map(|pole| {
+            let values = (&lower - pole, &upper - pole);
+            exclude_pole(&values.0, &values.1)?;
+            Ok(values)
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    // Integrate the polynomial quotient and decompose the proper remainder.
+    let denominator = algebra::polynomial(g, denominator, variable, 0)?;
+    let (&denominator_degree, leading) = denominator
+        .last_key_value()
+        .ok_or_else(|| Error::Domain("zero denominator".into()))?;
+    let mut polynomial_integral = Rational::zero();
+    while let Some((degree, coefficient)) = remainder.pop_last() {
+        if degree < denominator_degree {
+            remainder.insert(degree, coefficient);
+            break;
+        }
+        let shift = degree - denominator_degree;
+        let quotient = coefficient / leading;
+        for (power, coefficient) in denominator.range(..denominator_degree) {
+            *remainder.entry(shift + power).or_default() -= &quotient * coefficient;
+        }
+        let exponent = (shift + 1) as i32;
+        polynomial_integral += quotient * (upper.pow(exponent) - lower.pow(exponent))
+            / Rational::from_integer(exponent.into());
+    }
+    let mut logs = g.number(0)?;
+    for (index, (left, right)) in endpoints.into_iter().enumerate() {
+        // At a simple pole r, the coefficient of 1/(x-r) is R(r)/D'(r).
+        let pole = &poles[index];
+        let value: Rational = remainder
+            .iter()
+            .map(|(&degree, coefficient)| coefficient * pole.pow(degree as i32))
+            .sum();
+        let mut derivative = leading.clone();
+        for (other_index, other) in poles.iter().enumerate() {
+            if index != other_index {
+                derivative *= pole - other;
+            }
+        }
+        let term = logarithmic_term(g, value / derivative, left, right)?;
+        logs = g.intern(Node::Add(logs, term))?;
+    }
+    let polynomial = g.rat(polynomial_integral)?;
+    let result = g.intern(Node::Add(polynomial, logs))?;
+    algebra::simplify(g, result, &Assumptions::new()).map(Some)
 }
 
 // Match P(x) F(Q(x)) only when P is exactly a rational multiple of Q'.

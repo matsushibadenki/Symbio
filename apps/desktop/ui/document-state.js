@@ -6,3 +6,8 @@ export function compareDocumentSnapshot(current,next){
  if(b>a)return 'replace';
  return next.revision<current.revision?'ignore':'update';
 }
+
+export function inspectionKey(snapshot) {
+  if (snapshot?.selected == null) return null;
+  return JSON.stringify([snapshot.generation, snapshot.revision, snapshot.selected]);
+}

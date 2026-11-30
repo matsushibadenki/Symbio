@@ -1,7 +1,7 @@
 import {researchContext,researchPrompt} from './research-context.js';
 import {researchBranchName,researchEdit,researchFormula} from './research-proposal.js';
 import {openHandwriting} from './handwriting.js';
-import {compareDocumentSnapshot} from './document-state.js';
+import {compareDocumentSnapshot, inspectionKey} from './document-state.js';
 import {t,setLocale,locale} from './i18n.js';
 import {icon} from './icons.js';
 import {definitionOf,definitionChanged} from './graph-editor-state.js';
@@ -12,7 +12,7 @@ import {createMathKeyboard} from './math-keyboard.js';
 import {createDockController} from './dock.js';
 import {el} from './dom.js';
 const api=window.__TAURI__;const view=new URLSearchParams(location.search).get('view')||'preview';
-const root=document.getElementById('app');let current=null,layout=null,busy=false,statusKey='ready',detail='',inspection=null,inspectionRevision=-1;
+const root=document.getElementById('app');let current=null,layout=null,busy=false,statusKey='ready',detail='',inspection=null,inspectionRequest=null;
 const {bindDock, renderTabs, bindSplitter} = createDockController({
   getLayout: () => layout, view, native: Boolean(api), invoke, action, dockCommand, applyLayout,
 });
@@ -84,11 +84,28 @@ function status(key,errorDetail=''){statusKey=key;detail=errorDetail;document.qu
 async function action(fn){if(busy||!api)return;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);status('working');try{await draftQueue;await fn();status('ready')}catch(e){status(e.code||'error',e.detail||e.message||'');if(['revision_conflict','document_changed'].includes(e.code))accept(await invoke('snapshot'));if(['layout_conflict','panel_error','layout_save_failed'].includes(e.code))applyLayout(await invoke('workspace_state'));}finally{busy=false;render();}}
 async function mutate(command){const s=await invoke('edit',{generation:current.generation,request:{expected_revision:current.revision,actor:'human',command}});accept(s);return s}
 function dockCommand(command){return action(async()=>applyLayout(await invoke('workspace_command',{command,expectedRevision:layout.revision})))}
-function accept(s){const decision=compareDocumentSnapshot(current,s);if(decision==='ignore')return;if(current&&decision!=='replace'&&current.active===s.active&&s.cells.length>current.cells.length&&!current.cells.some(c=>c.id===s.selected))expandedEditors.add(`${s.active_document??s.project_id}:${s.active}:editor-${s.selected}`);if(current?.selected!==s.selected||decision==='replace')revealCell=s.selected;if(decision==='replace'){reproductionReport=null;reproductionPath=null;mathjsonPath=null;openmathPath=null;surface=null;surfaceAxes=null;drafts.clear();notePreviews.clear();expandedEditors.clear();graphEditing=null;keyboard=null;inspection=null;inspectionRevision=-1;document.querySelectorAll('dialog').forEach(d=>d.close());}current=s;if(statusKey==='unsaved_changes'&&!s.dirty&&!pendingDrafts()){statusKey='ready';detail=''}if(!busy)render();refreshInspection();}
+function accept(s){const decision=compareDocumentSnapshot(current,s);if(decision==='ignore')return;if(current&&decision!=='replace'&&current.active===s.active&&s.cells.length>current.cells.length&&!current.cells.some(c=>c.id===s.selected))expandedEditors.add(`${s.active_document??s.project_id}:${s.active}:editor-${s.selected}`);if(current?.selected!==s.selected||decision==='replace')revealCell=s.selected;if(decision==='replace'){reproductionReport=null;reproductionPath=null;mathjsonPath=null;openmathPath=null;surface=null;surfaceAxes=null;drafts.clear();notePreviews.clear();expandedEditors.clear();graphEditing=null;keyboard=null;inspection=null;inspectionRequest=null;document.querySelectorAll('dialog').forEach(d=>d.close());}current=s;if(statusKey==='unsaved_changes'&&!s.dirty&&!pendingDrafts()){statusKey='ready';detail=''}if(!busy)render();refreshInspection();}
 async function fileAction(command){await flushDrafts();if(command==='save'&&!current.path)command='save_as';const s=await invoke(command,{generation:current.generation});if(s)accept(s);}
 
 function applyLayout(s){if(layout&&s.revision<=layout.revision)return;layout=s;setLocale(s.locale);if(view==='notebook')revealCell=current?.selected;if(!busy)render();}
-async function refreshInspection(){if(!api||!current?.selected||view!=='inspector'||inspectionRevision===current.revision)return;const revision=current.revision,generation=current.generation;inspectionRevision=revision;try{const data=await invoke('inspect',{id:current.selected});if(current.revision===revision&&current.generation===generation){inspection=data;if(!busy)render();}}catch(e){inspection=null;status(e.code||'error')}}
+async function refreshInspection() {
+  const key = inspectionKey(current);
+  if (!api || view !== 'inspector' || !key || inspection?.key === key || inspectionRequest?.key === key) return;
+  const request = {key};
+  inspectionRequest = request;
+  try {
+    const data = await invoke('inspect', {id: current.selected, revision: current.revision});
+    if (inspectionRequest !== request || inspectionKey(current) !== key) return;
+    inspection = {key, data};
+    if (!busy) render();
+  } catch (error) {
+    if (inspectionRequest === request && inspectionKey(current) === key && error.code !== 'revision_conflict') {
+      status(error.code || 'error');
+    }
+  } finally {
+    if (inspectionRequest === request) inspectionRequest = null;
+  }
+}
 function remember(id,part,value){const d=drafts.get(id)||{};d[part]=value;drafts.set(id,d);if(["name","source","source_format","note"].includes(part))publishDrafts()}
 function valueFor(c,part){return drafts.get(c.id)?.[part]??c[part]??(part==='source_format'?'expression':undefined)}
 async function commit(c){if(definitionChanged(drafts.get(c.id)?.graphBase,c))throw {code:'graph_edit_conflict'};const name=valueFor(c,'name'),source=valueFor(c,'source'),format=valueFor(c,'source_format');if(name!==c.name||source!==c.source||format!==(c.source_format||'expression')){await mutate({method:format==='latex'?'math.define_latex':'math.define',id:c.id,name,source});const d=drafts.get(c.id);if(d){delete d.name;delete d.source;delete d.source_format;delete d.graphBase;}await publishDrafts();}}
@@ -480,7 +497,7 @@ function inspector(){
  else out.append(el('div',{class:'small',text:t('empty')}));
  out.append(el('div',{class:'section-title'},el('h2',{text:t('dependency_graph')}),button('dependency_help','info',()=>{}),button('formula_focus','float',showDependencies)),disclosure('diagram',el('span',{text:t('show_graph')}),dependencyGraph()));
  const diagnostics=el('div',{class:'diagnostics'},el('div',{class:'section-title'},el('span',{class:'small',text:`${current.graph_stats?.live??current.node_count} / ${current.node_count} ${t('nodes')} · ${current.graph_stats?.unused??0} ${t('unused_nodes')}`}),button('seg_help','info',()=>{}),compactButton()));
- if(selected){const nodeList=el('div',{class:'node-list'});if(inspection?.cell.id===selected.id){for(const {id,node,children}of inspection.nodes.slice(0,60)){const args=Array.isArray(node.args)?node.args:[];const refs=children||args.filter(x=>typeof x==='number');nodeList.append(el('div',{class:'node'},el('span',{class:'node-id',text:`#${id}`}),el('span',{text:node.op==='reference'?'@'+node.args:node.op==='symbol'||node.op==='number'||node.op==='constant'?String(node.args):node.op==='call'?node.args[0]:node.args?.variable?`${node.op} · ${node.args.variable}`:node.op==='matrix'?`${node.args.rows}×${node.args.cols}`:node.op}),el('span',{class:'edge',text:refs.map(i=>`#${i}`).join(' ← ')})))}}else for(const symbol of selected.symbols)nodeList.append(el('div',{class:'node',text:symbol}));diagnostics.append(nodeList);}
+ if(selected){const nodeList=el('div',{class:'node-list'});if(inspection && inspection.key===inspectionKey(current)){for(const {id,node,children}of inspection.data.nodes.slice(0,60)){const args=Array.isArray(node.args)?node.args:[];const refs=children||args.filter(x=>typeof x==='number');nodeList.append(el('div',{class:'node'},el('span',{class:'node-id',text:`#${id}`}),el('span',{text:node.op==='reference'?'@'+node.args:node.op==='symbol'||node.op==='number'||node.op==='constant'?String(node.args):node.op==='call'?node.args[0]:node.args?.variable?`${node.op} · ${node.args.variable}`:node.op==='matrix'?`${node.args.rows}×${node.args.cols}`:node.op}),el('span',{class:'edge',text:refs.map(i=>`#${i}`).join(' ← ')})))}}else for(const symbol of selected.symbols)nodeList.append(el('div',{class:'node',text:symbol}));diagnostics.append(nodeList);}
  out.append(disclosure('seg',el('span',{text:t('seg_diagnostics')}),diagnostics));
  const list=el('ol',{class:'history-list'});for(const h of current.history)list.append(el('li',{class:'history-item'},el('span',{text:commandLabel(h.command)}),el('span',{class:'small',text:`${t(h.actor)} · ${h.branch} · r${h.revision}`})));if(!current.history.length)list.append(el('li',{class:'small',text:t('no_history')}));
  out.append(disclosure('history',el('span',{},icon('history'),el('span',{text:t('history')}),el('span',{class:'small',text:String(current.history.length)})),list));

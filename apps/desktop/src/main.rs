@@ -272,10 +272,14 @@ fn inspect(
     state: tauri::State<Shared>,
     id: u64,
     generation: u64,
+    revision: u64,
 ) -> Result<serde_json::Value, UiError> {
     authorize(&webview)?;
     let session = state.0.lock().map_err(|_| error("internal_error"))?;
     session.check_generation(generation)?;
+    if session.core.project().revision != revision {
+        return Err(error("revision_conflict"));
+    }
     Ok(session.core.inspect(id)?)
 }
 #[tauri::command]

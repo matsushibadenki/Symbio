@@ -7,6 +7,10 @@ use crate::{
 };
 use serde::Serialize;
 
+// Generated LaTeX retains the grouping of products imported from MathJSON
+// and OpenMath. Parser calls count more than one level per nested group.
+const MAX_PARSE_DEPTH: usize = 104;
+
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
     Number(String),
@@ -305,7 +309,7 @@ impl Parser<'_> {
         self.atom(depth + 1)
     }
     fn atom(&mut self, depth: usize) -> Result<Id> {
-        if depth > 64 {
+        if depth > MAX_PARSE_DEPTH {
             return Err(Error::Limit);
         }
         match self.take() {
@@ -659,7 +663,7 @@ impl Parser<'_> {
         }
     }
     fn expression(&mut self, min: u8, depth: usize) -> Result<Id> {
-        if depth > 64 {
+        if depth > MAX_PARSE_DEPTH {
             return Err(Error::Limit);
         }
         let mut a = self.atom(depth + 1)?;
