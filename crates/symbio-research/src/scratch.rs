@@ -38,7 +38,7 @@ fn apply(core: &mut AppCore, command: Command) -> symbio_core::Result<symbio_cor
         command,
     })
 }
-fn calculate(args: Calculate) -> symbio_core::Result<Value> {
+fn calculate_cell(args: Calculate) -> symbio_core::Result<(AppCore, symbio_core::CellView)> {
     let mut core = AppCore::new(Project::empty("MCP scratch")?)?;
     for (symbol, assumption) in args.assumptions {
         apply(&mut core, Command::Assume { symbol, assumption })?;
@@ -74,6 +74,11 @@ fn calculate(args: Calculate) -> symbio_core::Result<Value> {
         .into_iter()
         .next()
         .ok_or_else(|| symbio_core::Error::Invalid("missing scratch cell".into()))?;
+    Ok((core, cell))
+}
+
+fn calculate(args: Calculate) -> symbio_core::Result<Value> {
+    let (core, cell) = calculate_cell(args)?;
     Ok(json!({"ok":true,"engine":ENGINE,"cell":cell,"seg":core.inspect(1)?}))
 }
 /// The requested tool or its arguments are outside the scratch API contract.
@@ -109,6 +114,7 @@ pub fn execute(name: &str, arguments: Value) -> Result<Value, InvalidToolCall> {
                     "integrate",
                     "expand",
                     "solve",
+                    "count_real_roots",
                     "determinant",
                     "inverse",
                     "transpose",
@@ -132,4 +138,19 @@ pub fn execute(name: &str, arguments: Value) -> Result<Value, InvalidToolCall> {
 }
 pub fn schema() -> serde_json::Result<Value> {
     serde_json::from_str(include_str!("../../../docs/mcp-tools.json"))
+}
+
+pub(super) fn solve_intersection(
+    source: String,
+    assumption: Assumption,
+) -> symbio_core::Result<(AppCore, symbio_core::CellView)> {
+    calculate_cell(Calculate {
+        source,
+        source_format: SourceFormat::Latex,
+        operation: "solve".into(),
+        variable: "x".into(),
+        assumptions: BTreeMap::from([("x".into(), assumption)]),
+        bindings: BTreeMap::new(),
+        exact_bindings: BTreeMap::new(),
+    })
 }

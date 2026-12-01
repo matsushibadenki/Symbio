@@ -39,17 +39,18 @@ cargo run --locked -p symbio-cli -- inspect /tmp/study.symbio
 | `math.remove` | `id` | Remove cell from current branch |
 | `math.note` | `id`, `text` | Set research note |
 | `math.branch` | `name` | Clone current branch and switch to it |
+| `math.branch_research` | `branch`, `name`, `source`, `source_format`, `assumptions`, optional `solve_for` | Create a branch, apply its assumptions and add the cell in one revision. Supplying a variable also solves the equation and records the operation for recalculation. |
 | `math.checkout` | `name` | Switch branch |
 | `math.rename` | `name` | Rename project |
 | `math.undo` / `math.redo` | none | Session-local history navigation; audit is retained |
 
-Transform operations: `compute` (alias of `simplify`), `simplify`, `differentiate`, `integrate`, `expand`, `evaluate`, `solve`, `determinant`, `inverse`, `transpose`. `compute` evaluates integral/derivative/finite aggregate nodes and matrix arithmetic; equations remain relations until `solve`. `evaluate` requires bindings for free symbols and returns float64 approximations, including matrix entries. Bound integration/summation variables are not free symbols. Indefinite integrals require choosing an integration constant before numeric evaluation. Unsupported transforms return an error; they do not substitute guessed output.
+Transform operations: `compute` (alias of `simplify`), `simplify`, `differentiate`, `integrate`, `expand`, `evaluate`, `solve`, `count_real_roots`, `determinant`, `inverse`, `transpose`. `compute` evaluates integral/derivative/finite aggregate nodes and matrix arithmetic; equations remain relations until `solve`. `evaluate` requires bindings for free symbols and returns float64 approximations, including matrix entries. Bound integration/summation variables are not free symbols. Indefinite integrals require choosing an integration constant before numeric evaluation. Unsupported transforms return an error; they do not substitute guessed output.
 
 ```json
 {"domain":"real","nonzero":true,"dimension":[1,2,-2]}
 ```
 
-Domains: `unspecified`, `real`, `nonnegative`, `positive`, `complex`. `dimension` is optional/null, otherwise integer powers `[mass,length,time]`, each in `[-16,16]`. This is dimension metadata, not a unit conversion API. Numeric bindings are real float64 even if a symbol permits complex values.
+Domains: `unspecified`, `real`, `nonnegative`, `positive`, `nonpositive`, `negative`, `complex`, or an object such as `{"interval":"(-1, 2/3]"}`. Finite endpoints accept integers, fractions and decimals. Storage reduces them to exact rationals. For a half-line, enter an open infinite endpoint, e.g. `(-inf, -2]` or `(1/3, inf)`. Storage writes infinity as `-∞` or `∞`. Use `real` for the entire real line. Equal finite endpoints require two closed brackets. `dimension` is optional/null, otherwise integer powers `[mass,length,time]`, each in `[-16,16]`. This is dimension metadata, not a unit conversion API. Numeric bindings are real float64 even if a symbol permits complex values.
 
 ## CLI read/save requests
 
@@ -156,6 +157,8 @@ Reproduction reports additionally expose `recorded_environment`, `current_enviro
 ## MCP stdio
 
 `symbio-cli mcp` is a separate stateless JSON-RPC entry point. It exposes `math_calculate` and `math_preview_latex`, with schemas in [mcp-tools.json](mcp-tools.json). It does not accept the JSONL project-mutation envelope or touch desktop state. See [protocol and permissions](mcp.md).
+
+Use `count_real_roots` on a univariate rational polynomial equation for an exact integer count of distinct real solutions. The recipe honors the selected variable’s sign, interval and nonzero assumptions. It runs in Rust and replays after changes or reopening. For example, `x^3-3*x+1=0` has three real roots, two of them positive. See the [mathematical contract](mathematical-contract.md).
 
 `math.transform` also accepts `solve_polynomial`: an explicit univariate rational polynomial equation of total degree ≤32, with a configured local CAS. Rust checks the factorization identity, then solves all linear/quadratic factors exactly over the reals. Any higher-degree residual factor rejects the whole operation. Results remain Symbolic; default reproduction skips the recipe unless external CAS is allowed. See [solver limits](cas.md). This operation is not included in the stateless MCP tool allowlist.
 

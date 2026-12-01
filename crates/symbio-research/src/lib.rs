@@ -1,4 +1,6 @@
 //! Bounded provider tool-calling loop. All mathematical tools execute in Rust.
+mod intersections;
+pub use intersections::{IntersectionDraft, review_intersections};
 pub mod scratch;
 use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -24,13 +26,13 @@ pub enum Provider {
 pub struct Evidence {
     tool: String,
     arguments: Value,
-    result: Value,
+    pub result: Value,
 }
 
 #[derive(Serialize)]
 pub struct Report {
     answer: String,
-    evidence: Vec<Evidence>,
+    pub evidence: Vec<Evidence>,
 }
 
 fn endpoint(provider: &Provider, local_base: Option<&str>) -> Result<Url> {
@@ -75,6 +77,20 @@ pub async fn run(
     local_base: Option<&str>,
     api_key: Option<&str>,
 ) -> Result<Report> {
+    run_mode(provider, model, prompt, local_base, api_key, false).await
+}
+
+pub async fn run_mode(
+    provider: Provider,
+    model: &str,
+    prompt: &str,
+    local_base: Option<&str>,
+    api_key: Option<&str>,
+    intersections: bool,
+) -> Result<Report> {
+    if intersections && !matches!(provider, Provider::Local) {
+        return Err("invalid_local_url".into());
+    }
     if prompt.trim().is_empty() || prompt.len() > MAX_PROMPT {
         return Err("invalid_research_prompt".into());
     }
@@ -99,13 +115,25 @@ pub async fn run(
     let mut client = Client::builder()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(45));
+        .timeout(Duration::from_secs(if intersections { 120 } else { 45 }));
     if matches!(provider, Provider::Local) {
         client = client
             .no_proxy()
             .resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
     }
     let client = client.build().map_err(|_| "research_network_error")?;
+    if intersections {
+        let body = intersections::request(model, prompt);
+        let reply = completion(&client, &url, key, &body).await?;
+        let content = reply["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("invalid_research_response")?
+            .to_owned();
+        let question = prompt.to_owned();
+        return tokio::task::spawn_blocking(move || intersections::report(&content, &question))
+            .await
+            .map_err(|_| "internal_error")?;
+    }
     let schema = scratch::schema().map_err(|_| "internal_error")?;
     let tools: Vec<_> = schema["tools"]
         .as_array()
@@ -129,27 +157,7 @@ pub async fn run(
         if round + 1 < MAX_ROUNDS && evidence.len() < MAX_CALLS {
             body["tools"] = json!(tools);
         }
-        let mut request = client.post(url.clone()).json(&body);
-        if let Some(key) = key {
-            request = request.bearer_auth(key);
-        }
-        let mut response = request.send().await.map_err(|_| "research_network_error")?;
-        if !response.status().is_success() {
-            return Err(format!("research_http:{}", response.status().as_u16()));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "research_network_error")?
-        {
-            if chunk.len() > MAX_RESPONSE - bytes.len() {
-                return Err("research_response_limit".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let reply: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "invalid_research_response")?;
+        let reply = completion(&client, &url, key, &body).await?;
         let message = &reply["choices"][0]["message"];
         let calls = message["tool_calls"]
             .as_array()
@@ -201,4 +209,27 @@ pub async fn run(
         }
     }
     Err("research_tool_limit".into())
+}
+
+async fn completion(client: &Client, url: &Url, key: Option<&str>, body: &Value) -> Result<Value> {
+    let mut request = client.post(url.clone()).json(body);
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    let mut response = request.send().await.map_err(|_| "research_network_error")?;
+    if !response.status().is_success() {
+        return Err(format!("research_http:{}", response.status().as_u16()));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "research_network_error")?
+    {
+        if chunk.len() > MAX_RESPONSE - bytes.len() {
+            return Err("research_response_limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid_research_response".into())
 }

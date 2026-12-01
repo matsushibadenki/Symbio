@@ -6,12 +6,15 @@ pub mod comparison;
 pub mod dependencies;
 pub mod exchange;
 pub mod graph;
+mod interval;
 pub mod latex;
+pub use interval::RationalInterval;
 pub mod mathjson;
 pub mod model;
 pub mod openmath;
 pub mod parser;
 pub mod reproduction;
+mod root_count;
 mod storage;
 pub mod structured;
 pub mod substitution;
@@ -143,6 +146,8 @@ pub enum Command {
         source: String,
         source_format: SourceFormat,
         assumptions: BTreeMap<String, Assumption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        solve_for: Option<String>,
     },
     #[serde(rename = "math.checkout")]
     Checkout { name: String },
@@ -626,13 +631,7 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
             let assumptions = p.current().assumptions.clone();
             let mut conditions: Vec<String> = assumptions
                 .iter()
-                .map(|(s, a)| {
-                    format!(
-                        "{s}: {:?}{}",
-                        a.domain,
-                        if a.nonzero { ", nonzero" } else { "" }
-                    )
-                })
+                .map(|(symbol, assumption)| assumption.condition_text(symbol))
                 .collect();
             let approximate = p.graph.contains_approximate(root);
             if approximate && !matches!(operation.as_str(), "compute" | "simplify" | "evaluate") {
@@ -649,6 +648,17 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                         "factorization over rationals; coefficient identity checked in Rust".into(),
                     );
                     (Some(r), None, Trust::Symbolic, "exact")
+                }
+                "count_real_roots" => {
+                    let default = Assumption::default();
+                    let count = root_count::count(
+                        &mut p.graph,
+                        root,
+                        variable,
+                        assumptions.get(variable).unwrap_or(&default),
+                    )?;
+                    conditions.push("distinct real roots counted by exact Sturm variations".into());
+                    (Some(p.graph.number(count)?), None, Trust::Symbolic, "exact")
                 }
                 "solve_polynomial" => {
                     let (r, version) = cas::solve(&mut p.graph, root, variable, &assumptions)?;
@@ -746,9 +756,7 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                     }
                     for (s, a) in &assumptions {
                         if let Some(v) = bindings.get(s)
-                            && ((a.nonzero && *v == 0.)
-                                || (a.domain == Domain::Positive && *v <= 0.)
-                                || (a.domain == Domain::Nonnegative && *v < 0.))
+                            && !a.accepts_real_sample(*v)
                         {
                             return Err(Error::Domain("binding violates assumption".into()));
                         }
@@ -820,13 +828,7 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
             let result = substitution::apply(&mut p.graph, root, values, &assumptions)?;
             let mut conditions: Vec<String> = assumptions
                 .iter()
-                .map(|(s, a)| {
-                    format!(
-                        "{s}: {:?}{}",
-                        a.domain,
-                        if a.nonzero { ", nonzero" } else { "" }
-                    )
-                })
+                .map(|(symbol, assumption)| assumption.condition_text(symbol))
                 .collect();
             conditions.extend(values.iter().map(|(s, v)| format!("{s} = {v}")));
             let revision = p.revision.checked_add(1).ok_or(Error::Limit)?;
@@ -894,6 +896,7 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
             source,
             source_format,
             assumptions,
+            solve_for,
         } => {
             if assumptions.is_empty()
                 || assumptions.len() > 64
@@ -928,6 +931,21 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                 },
             };
             execute(p, &definition)?;
+            if let Some(variable) = solve_for {
+                let id = p
+                    .current()
+                    .selected
+                    .ok_or_else(|| Error::Invalid("research cell".into()))?;
+                execute(
+                    p,
+                    &Command::Transform {
+                        id,
+                        operation: "solve".into(),
+                        variable: variable.clone(),
+                        bindings: BTreeMap::new(),
+                    },
+                )?;
+            }
         }
         Command::Checkout { name } => {
             if !p.branches.contains_key(name) {

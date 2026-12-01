@@ -91,11 +91,10 @@ pub async fn show_plot(
         let mut samples = vec![];
         for i in 0..1024 {
             let x = -5. + 10. * i as f64 / 1023.;
-            if assumptions.get("x").is_some_and(|a| {
-                (a.nonzero && x == 0.)
-                    || (a.domain == symbio_core::Domain::Positive && x <= 0.)
-                    || (a.domain == symbio_core::Domain::Nonnegative && x < 0.)
-            }) {
+            if assumptions
+                .get("x")
+                .is_some_and(|a| !a.accepts_real_sample(x))
+            {
                 continue;
             }
             if let Ok(y) = graph.numeric(root, &BTreeMap::from([("x".into(), x)]))

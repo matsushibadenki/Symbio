@@ -37,6 +37,7 @@
               "integrate",
               "expand",
               "solve",
+              "count_real_roots",
               "determinant",
               "inverse",
               "transpose",
@@ -61,12 +62,32 @@
               ],
               "properties": {
                 "domain": {
-                  "enum": [
-                    "unspecified",
-                    "real",
-                    "nonnegative",
-                    "positive",
-                    "complex"
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "unspecified",
+                        "real",
+                        "nonnegative",
+                        "positive",
+                        "negative",
+                        "nonpositive",
+                        "complex"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "interval"
+                      ],
+                      "properties": {
+                        "interval": {
+                          "type": "string",
+                          "maxLength": 520,
+                          "description": "Real interval with rational bounds, e.g. (-1, 2/3] or [1/3, inf). Use an open endpoint for infinity."
+                        }
+                      }
+                    }
                   ]
                 },
                 "nonzero": {

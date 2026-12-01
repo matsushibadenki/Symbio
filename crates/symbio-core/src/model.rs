@@ -1,8 +1,9 @@
 use crate::{
-    Error, Result, algebra,
-    graph::{Graph, Id, valid_symbol},
+    Error, RationalInterval, Result, algebra,
+    graph::{Graph, Id, Rational, valid_symbol},
     parser,
 };
+use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -13,6 +14,9 @@ pub enum Domain {
     Real,
     Nonnegative,
     Positive,
+    Negative,
+    Nonpositive,
+    Interval(RationalInterval),
     Complex,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -24,6 +28,52 @@ pub struct Assumption {
     #[serde(default)]
     pub dimension: Option<[i32; 3]>,
 }
+impl Assumption {
+    pub fn accepts_exact(&self, compare: impl Fn(&Rational) -> std::cmp::Ordering) -> bool {
+        if let Domain::Interval(interval) = &self.domain {
+            return interval.accepts(&compare)
+                && (!self.nonzero || !compare(&Rational::zero()).is_eq());
+        }
+        self.accepts_sign(compare(&Rational::zero()))
+    }
+
+    fn accepts_sign(&self, sign: std::cmp::Ordering) -> bool {
+        if self.nonzero && sign.is_eq() {
+            return false;
+        }
+        match self.domain {
+            Domain::Positive => sign.is_gt(),
+            Domain::Negative => sign.is_lt(),
+            Domain::Nonnegative => !sign.is_lt(),
+            Domain::Nonpositive => !sign.is_gt(),
+            Domain::Unspecified | Domain::Real | Domain::Complex | Domain::Interval(_) => true,
+        }
+    }
+
+    pub fn accepts_real_sample(&self, value: f64) -> bool {
+        value.is_finite()
+            && match &self.domain {
+                Domain::Interval(interval) => {
+                    interval.accepts_sample(value) && (!self.nonzero || value != 0.)
+                }
+                _ => value
+                    .partial_cmp(&0.0)
+                    .is_some_and(|sign| self.accepts_sign(sign)),
+            }
+    }
+
+    pub fn condition_text(&self, symbol: &str) -> String {
+        let domain = match &self.domain {
+            Domain::Interval(interval) => format!("∈ {interval}"),
+            other => format!("{other:?}"),
+        };
+        format!(
+            "{symbol}: {domain}{}",
+            if self.nonzero { ", nonzero" } else { "" }
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Trust {

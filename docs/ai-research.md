@@ -68,3 +68,19 @@ Example request for either agent:
 The agent can use `math_calculate` and `math_preview_latex` for individual calculations. See the [MCP tool contract](mcp.md) for inputs, returned evidence and limits. Use `math_calculate` with `operation: "substitute"` and string-valued `exact_bindings` for exact rational substitution. Each tool call uses scratch state. Include any relevant formulas and assumptions in the prompt.
 
 For explicit read-only access to a saved branch, register a separate MCP entry with arguments `["mcp", "--read-project", "/absolute/path/to/study.symbio"]`. Append `"--branch", "research-1"` to the argument list to select a specific saved branch. See [the notebook access contract](mcp.md#optional-notebook-access).
+
+## Real intersections with a local model
+
+In AI Research, select **Local**, enter the model and ask a question such as “Where do the parabola y = x² and the line y = x + 2 intersect?” Choose **Find intersections**. The local Chat Completions server must support JSON Schema output. The model proposes two LaTeX expressions. Rust parses each expression and computes the real solutions of their equality in a fresh SEG. For this example the points are (−1, 1) and (2, 4).
+
+This mode accepts polynomials in x with rational coefficients when their difference has degree at most two. The model also interprets the domain as real, positive, nonnegative, negative, nonpositive, nonzero or an interval with one or two rational bounds. For example, “−1 < x ≤ 2” becomes `(-1, 2]` and “x ≥ 1/3” becomes `[1/3, ∞)`. Square brackets include the endpoint. Parentheses exclude it. Endpoints may be integers, fractions or exact decimals. When the model identifies an interval, Rust reads explicit one-sided and chained inequalities and `x ∈ (a,b]` notation directly from the question. Adding “for x > 0” to the example leaves just (2, 4). Review both right-hand sides and the domain in the dialog. Edit either curve or the domain and choose **Recalculate** to run the Rust solver locally. Editing immediately clears the previous result and approval controls. If the model flags an unsupported condition, the dialog keeps the draft editable.
+
+Approval adds the reviewed equation to the current branch under its existing assumptions. Choose **Save equation and solve in new branch** to retain the reviewed domain, equation and exact x solutions in one revision. Changing the domain reruns the solve, including after reopening the project. The coordinate pairs shown in the review are computed from those roots and the first curve. A corrected proposal is attributed to the human editor in history. Previewing and recalculating leave the notebook untouched.
+
+The CLI reads the same question from standard input.
+
+```sh
+echo 'Where do y=x^2 and y=x+2 intersect?' | symbio-cli research local MODEL http://127.0.0.1:11434/v1 --intersections
+```
+
+The JSON report contains the interpreted equation, the scratch SEG, and the exact coordinates under `evidence[0].result.points`.

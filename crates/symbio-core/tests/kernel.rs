@@ -134,6 +134,8 @@ fn domain_preserving_rewrites() {
     for (domain, expected) in [
         (Domain::Real, "abs(x)"),
         (Domain::Nonnegative, "x"),
+        (Domain::Negative, "(0 - x)"),
+        (Domain::Nonpositive, "(0 - x)"),
         (Domain::Complex, "sqrt((x ^ 2))"),
     ] {
         apply(

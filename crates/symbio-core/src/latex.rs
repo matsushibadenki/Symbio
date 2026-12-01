@@ -739,13 +739,46 @@ pub fn convert(source: &str, from: crate::SourceFormat, to: crate::SourceFormat)
     if to == crate::SourceFormat::Latex {
         return tex(&g, root, 0);
     }
-    // The ordinary parser has no matrix, binder, equation or numeric-constant syntax.
-    if g.nodes.iter().any(|n|!matches!(n,Node::Number(_)|Node::Symbol(_)|Node::Reference(_)|Node::Add(..)|Node::Sub(..)|Node::Mul(..)|Node::Div(..)|Node::Pow(..)|Node::Call(..))) || g.nodes.iter().any(|n|matches!(n,Node::Call(f,_) if !["sin","cos","exp","log","abs","sqrt"].contains(&f.as_str()))) {return Err(Error::Unsupported("this expression requires LaTeX mode".into()));}
-    let out = g.text(root);
-    if out.len() > 2048 {
+    expression_source(&g, root, 0)
+}
+
+fn expression_source(g: &Graph, id: Id, depth: usize) -> Result<String> {
+    if depth > 64 {
         return Err(Error::Limit);
     }
-    Ok(out)
+    let child = |id| expression_source(g, id, depth + 1);
+    let source = match &g.nodes[id] {
+        // A stored rational is an atom in the SEG, but a slash is an operator
+        // in Expression syntax. Keep powers and division grouped on export.
+        Node::Number(n) if n.starts_with('-') || n.contains('/') => format!("({n})"),
+        Node::Number(n) | Node::Symbol(n) => n.clone(),
+        Node::Reference(name) => format!("@{name}"),
+        Node::Call(name, a)
+            if ["sin", "cos", "exp", "log", "abs", "sqrt"].contains(&name.as_str()) =>
+        {
+            format!("{name}({})", child(*a)?)
+        }
+        Node::Equation(a, b) if depth == 0 => format!("{} = {}", child(*a)?, child(*b)?),
+        node => {
+            let (a, op, b) = match node {
+                Node::Add(a, b) => (a, '+', b),
+                Node::Sub(a, b) => (a, '-', b),
+                Node::Mul(a, b) => (a, '*', b),
+                Node::Div(a, b) => (a, '/', b),
+                Node::Pow(a, b) => (a, '^', b),
+                _ => {
+                    return Err(Error::Unsupported(
+                        "this expression requires LaTeX mode".into(),
+                    ));
+                }
+            };
+            format!("({} {op} {})", child(*a)?, child(*b)?)
+        }
+    };
+    if source.len() > 2048 {
+        return Err(Error::Limit);
+    }
+    Ok(source)
 }
 
 /// Serialize a resolved definition for source exchange with external editors.

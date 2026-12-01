@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 pub type Assumptions = BTreeMap<String, Assumption>;
 fn nonzero(g: &Graph, id: Id, a: &Assumptions) -> bool {
     g.value(id).is_some_and(|v| !v.is_zero())
-        || matches!(&g.nodes[id],Node::Symbol(s) if a.get(s).is_some_and(|v|v.nonzero||v.domain==Domain::Positive))
+        || matches!(&g.nodes[id],Node::Symbol(s) if a.get(s).is_some_and(|v| !v.accepts_exact(|bound| Rational::zero().cmp(bound))))
 }
 fn total(g: &Graph, id: Id) -> bool {
     match &g.nodes[id] {
@@ -307,7 +307,18 @@ pub fn simplify(g: &mut Graph, root: Id, a: &Assumptions) -> Result<Id> {
                         if let Node::Symbol(s) = &g.nodes[base] {
                             match a.get(s).map(|a| &a.domain) {
                                 Some(Domain::Positive | Domain::Nonnegative) => base,
-                                Some(Domain::Real) => g.intern(Node::Call("abs".into(), base))?,
+                                Some(Domain::Negative | Domain::Nonpositive) => {
+                                    let zero = g.number(0)?;
+                                    g.intern(Node::Sub(zero, base))?
+                                }
+                                Some(Domain::Interval(i)) if i.nonnegative() => base,
+                                Some(Domain::Interval(i)) if i.nonpositive() => {
+                                    let zero = g.number(0)?;
+                                    g.intern(Node::Sub(zero, base))?
+                                }
+                                Some(Domain::Real | Domain::Interval(_)) => {
+                                    g.intern(Node::Call("abs".into(), base))?
+                                }
                                 _ => g.intern(Node::Call(f, v))?,
                             }
                         } else {
@@ -423,11 +434,41 @@ fn mul(a: &Polynomial, b: &Polynomial) -> Result<Polynomial> {
     Ok(p)
 }
 pub fn polynomial(g: &Graph, id: Id, var: &str, depth: usize) -> Result<Polynomial> {
-    if depth > 64 {
+    let mut remaining = usize::MAX;
+    read_polynomial(g, id, var, depth, &mut remaining, None)
+}
+
+/// Exact extraction for bounded operations. Limit intermediate powers as well
+/// as the final polynomial so a nested constant power cannot expand unchecked.
+pub(crate) fn bounded_polynomial(g: &Graph, id: Id, var: &str) -> Result<Polynomial> {
+    let mut remaining = 8192;
+    read_polynomial(g, id, var, 0, &mut remaining, Some(256))
+}
+
+fn check_coefficients(p: &Polynomial, max_bits: Option<u64>) -> Result<()> {
+    if let Some(limit) = max_bits
+        && p.values()
+            .any(|c| c.numer().bits() > limit || c.denom().bits() > limit)
+    {
         return Err(Error::Limit);
     }
-    let p = |i| polynomial(g, i, var, depth + 1);
-    match &g.nodes[id] {
+    Ok(())
+}
+
+fn read_polynomial(
+    g: &Graph,
+    id: Id,
+    var: &str,
+    depth: usize,
+    remaining: &mut usize,
+    max_bits: Option<u64>,
+) -> Result<Polynomial> {
+    if depth > 64 || *remaining == 0 {
+        return Err(Error::Limit);
+    }
+    *remaining -= 1;
+    let mut p = |i| read_polynomial(g, i, var, depth + 1, remaining, max_bits);
+    let polynomial = match &g.nodes[id] {
         Node::Number(s) => Ok(BTreeMap::from([(0, crate::graph::rational(s)?)])),
         Node::Symbol(s) if s == var => Ok(BTreeMap::from([(1, Rational::one())])),
         Node::Add(a, b) => Ok(add(p(*a)?, p(*b)?, 1)),
@@ -450,12 +491,15 @@ pub fn polynomial(g: &Graph, id: Id, var: &str, depth: usize) -> Result<Polynomi
             let base = p(*a)?;
             let mut r = BTreeMap::from([(0, Rational::one())]);
             for _ in 0..e {
-                r = mul(&r, &base)?
+                r = mul(&r, &base)?;
+                check_coefficients(&r, max_bits)?
             }
             Ok(r)
         }
         _ => Err(Error::Unsupported("polynomial".into())),
-    }
+    }?;
+    check_coefficients(&polynomial, max_bits)?;
+    Ok(polynomial)
 }
 pub fn from_polynomial(g: &mut Graph, p: &Polynomial, var: &str) -> Result<Id> {
     let mut root = None;

@@ -12,11 +12,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().is_some_and(|arg| arg == "research") {
         let [_, provider, model, rest @ ..] = args.as_slice() else {
             return Err(
-                "usage: symbio-cli research openai|gemini|local MODEL [LOCAL_BASE_URL] < PROMPT"
+                "usage: symbio-cli research openai|gemini|local MODEL [LOCAL_BASE_URL] [--intersections] < PROMPT"
                     .into(),
             );
         };
         let provider: research::Provider = serde_json::from_value(serde_json::json!(provider))?;
+        let (rest, intersections) = match rest.split_last() {
+            Some((flag, args)) if flag == "--intersections" => (args, true),
+            _ => (rest, false),
+        };
         if !rest.is_empty() && !(rest.len() == 1 && matches!(provider, research::Provider::Local)) {
             return Err("the optional base URL is only for the local provider".into());
         }
@@ -27,14 +31,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let report = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(research::run(
+            .block_on(research::run_mode(
                 provider,
                 model,
                 &prompt,
                 rest.first().map(String::as_str),
                 None,
+                intersections,
             ))?;
         println!("{}", serde_json::to_string_pretty(&report)?);
+        if intersections
+            && let Some(code) = report
+                .evidence
+                .first()
+                .and_then(|e| e.result["error"]["code"].as_str())
+        {
+            return Err(code.into());
+        }
         return Ok(());
     }
     if args.first().is_some_and(|command| command == "mcp") {

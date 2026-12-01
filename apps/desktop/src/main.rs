@@ -331,6 +331,7 @@ struct ResearchRequestState {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Keep the existing IPC fields compatible.
 async fn run_research(
     webview: tauri::Webview,
     request_id: String,
@@ -339,6 +340,7 @@ async fn run_research(
     prompt: String,
     local_base: Option<String>,
     api_key: Option<String>,
+    intersections: Option<bool>,
 ) -> Result<symbio_research::Report, String> {
     if webview.label() != "notebook" || request_id.is_empty() || request_id.len() > 64 {
         return Err("forbidden".into());
@@ -353,12 +355,13 @@ async fn run_research(
             return Err("research_busy".into());
         }
         let task = tauri::async_runtime::spawn(async move {
-            symbio_research::run(
+            symbio_research::run_mode(
                 provider,
                 &model,
                 &prompt,
                 local_base.as_deref(),
                 api_key.as_deref(),
+                intersections.unwrap_or(false),
             )
             .await
         });
@@ -376,6 +379,26 @@ async fn run_research(
         return result.map_err(|_| "internal_error".to_owned())?;
     }
     Err("research_cancelled".into())
+}
+
+#[tauri::command]
+fn canonical_interval(text: String) -> Result<String, String> {
+    text.parse::<symbio_core::RationalInterval>()
+        .map(|interval| interval.to_string())
+        .map_err(|_| "invalid_interval".into())
+}
+
+#[tauri::command]
+async fn review_intersections(
+    webview: tauri::Webview,
+    draft: symbio_research::IntersectionDraft,
+) -> Result<symbio_research::Evidence, String> {
+    if webview.label() != "notebook" {
+        return Err("forbidden".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || symbio_research::review_intersections(draft))
+        .await
+        .map_err(|_| "internal_error".into())
 }
 
 #[tauri::command]
@@ -478,6 +501,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             run_research,
+            review_intersections,
+            canonical_interval,
             cancel_research,
             handwriting::configure,
             handwriting::handwriting_pick_path,

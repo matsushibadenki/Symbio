@@ -366,6 +366,7 @@ fn research_branch_applies_assumptions_and_definition_as_one_revision() {
         actor: Actor::Ai,
         command: Command::BranchResearch {
             branch: "research-1".into(),
+            solve_for: None,
             name: "research1".into(),
             source: source.into(),
             source_format: SourceFormat::Latex,
@@ -407,4 +408,119 @@ fn research_branch_applies_assumptions_and_definition_as_one_revision() {
     let undone = edit(&mut c, Command::Undo);
     assert_eq!(undone.branches, baseline.branches);
     assert_eq!(undone.active, baseline.active);
+}
+
+#[test]
+fn approved_intersection_replays_after_reopening_and_changing_the_domain() {
+    let mut c = core();
+    let proposal = |source: &str| Command::BranchResearch {
+        branch: "intersections".into(),
+        name: "crossing".into(),
+        source: source.into(),
+        source_format: SourceFormat::Latex,
+        assumptions: BTreeMap::from([(
+            "x".into(),
+            Assumption {
+                domain: Domain::Negative,
+                ..Default::default()
+            },
+        )]),
+        solve_for: Some("x".into()),
+    };
+    // An equation outside the solver's scope cannot leave a half-created branch.
+    rejected(&mut c, proposal("x^3=2"));
+    let snapshot = edit(&mut c, proposal("x^2=-x"));
+    assert_eq!(snapshot.revision, 1);
+    let id = snapshot.selected.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("intersections.symbio");
+    ProjectStore::open(&path)
+        .unwrap()
+        .save(c.project())
+        .unwrap();
+    let mut reopened = AppCore::new(ProjectStore::read_snapshot(&path).unwrap()).unwrap();
+    let check = |c: &AppCore, expected: &[&str]| {
+        let graph = &c.project().graph;
+        let Node::Solutions { values, variable } = &graph.nodes[output(c, id)] else {
+            panic!("expected roots");
+        };
+        assert_eq!(variable, "x");
+        assert_eq!(
+            values
+                .iter()
+                .map(|&root| graph.text(root))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    };
+    edit(&mut reopened, Command::Recalculate { id: Some(id) });
+    check(&reopened, &["-1"]);
+    edit(
+        &mut reopened,
+        Command::Assume {
+            symbol: "x".into(),
+            assumption: Assumption {
+                domain: Domain::Nonpositive,
+                ..Default::default()
+            },
+        },
+    );
+    check(&reopened, &["-1", "0"]);
+    assert!(reopened.project().branches["main"].cells.is_empty());
+}
+
+#[test]
+fn root_counts_replay_on_interval_edits_even_for_constant_equations() {
+    let mut c = core();
+    let id = define(&mut c, "f", "(x-1)^4*x^2*(x+2)=0", false);
+    let transform = |id| Command::Transform {
+        id,
+        operation: "count_real_roots".into(),
+        variable: "x".into(),
+        bindings: BTreeMap::new(),
+    };
+    let assume = |interval: &str, nonzero| Command::Assume {
+        symbol: "x".into(),
+        assumption: Assumption {
+            domain: Domain::Interval(interval.parse().unwrap()),
+            nonzero,
+            ..Default::default()
+        },
+    };
+    assert_eq!(
+        edit(&mut c, transform(id)).cells[0].result_text.as_deref(),
+        Some("3")
+    );
+    for (domain, excluded_zero, expected) in [
+        ("[-2, 1]", false, "3"),
+        ("(-2, 1)", false, "1"),
+        ("(-2, 1)", true, "0"),
+        ("(-inf, 1]", true, "2"),
+        ("[1, inf)", false, "1"),
+        ("[0,0]", true, "0"),
+    ] {
+        let result = edit(&mut c, assume(domain, excluded_zero));
+        assert_eq!(result.cells[0].result_text.as_deref(), Some(expected));
+        assert_eq!(
+            result.cells[0].cell.output.as_ref().unwrap().precision,
+            "exact"
+        );
+    }
+    let identity = define(&mut c, "same", "1=1", false);
+    assert_eq!(
+        edit(&mut c, transform(identity)).cells[1]
+            .result_text
+            .as_deref(),
+        Some("0")
+    );
+    let singleton = edit(&mut c, assume("[0,0]", false));
+    assert_eq!(singleton.cells[1].result_text.as_deref(), Some("1"));
+    let unbounded = edit(&mut c, assume("(0,inf)", false));
+    assert!(unbounded.cells[1].cell.output.is_none());
+    assert!(unbounded.cells[1].cell.calculation_error.is_some());
+    let singular = define(&mut c, "singular", "x/x=1", false);
+    assert!(matches!(
+        rejected(&mut c, transform(singular)),
+        Error::Unsupported(_)
+    ));
 }

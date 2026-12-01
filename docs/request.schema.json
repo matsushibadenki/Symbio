@@ -105,43 +105,7 @@
               "maxLength": 48
             },
             "assumption": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "domain": {
-                  "enum": [
-                    "unspecified",
-                    "real",
-                    "nonnegative",
-                    "positive",
-                    "complex"
-                  ]
-                },
-                "nonzero": {
-                  "type": "boolean",
-                  "default": false
-                },
-                "dimension": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "array",
-                      "items": {
-                        "type": "integer",
-                        "minimum": -16,
-                        "maximum": 16
-                      },
-                      "minItems": 3,
-                      "maxItems": 3
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "domain"
-              ]
+              "$ref": "#/$defs/assumption"
             }
           },
           "required": [
@@ -171,6 +135,7 @@
                 "expand",
                 "evaluate",
                 "solve",
+                "count_real_roots",
                 "determinant",
                 "inverse",
                 "transpose",
@@ -404,6 +369,72 @@
             "id",
             "values"
           ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "branch",
+            "name",
+            "source",
+            "source_format",
+            "assumptions"
+          ],
+          "properties": {
+            "method": {
+              "const": "math.branch_research"
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "minLength": 1,
+              "maxLength": 48
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "source_format": {
+              "enum": [
+                "expression",
+                "latex"
+              ]
+            },
+            "assumptions": {
+              "type": "object",
+              "minProperties": 1,
+              "maxProperties": 64,
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                "minLength": 1,
+                "maxLength": 48
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/assumption"
+              }
+            },
+            "solve_for": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "minLength": 1,
+                  "maxLength": 48
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
         }
       ]
     }
@@ -412,5 +443,66 @@
     "expected_revision",
     "actor",
     "command"
-  ]
+  ],
+  "$defs": {
+    "assumption": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "domain": {
+          "oneOf": [
+            {
+              "enum": [
+                "unspecified",
+                "real",
+                "nonnegative",
+                "positive",
+                "negative",
+                "nonpositive",
+                "complex"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "interval"
+              ],
+              "properties": {
+                "interval": {
+                  "type": "string",
+                  "maxLength": 520,
+                  "description": "Real interval with rational bounds, e.g. (-1, 2/3] or [1/3, inf). Use an open endpoint for infinity."
+                }
+              }
+            }
+          ]
+        },
+        "nonzero": {
+          "type": "boolean",
+          "default": false
+        },
+        "dimension": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": -16,
+                "maximum": 16
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          ]
+        }
+      },
+      "required": [
+        "domain"
+      ]
+    }
+  }
 }

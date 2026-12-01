@@ -12,8 +12,10 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+#[cfg(test)]
+use symbio_core::Domain;
 use symbio_core::{
-    Assumption, Domain,
+    Assumption,
     graph::{Graph, Id, Node},
 };
 use tauri::{Emitter, Manager};
@@ -28,8 +30,10 @@ pub struct ViewState {
     pub branch: String,
     pub x_range: [f64; 2],
     pub y_range: [f64; 2],
+    pub parameters: BTreeMap<String, f64>,
     pub orbit: [f32; 3],
     pub wire: bool,
+    pub sampling: bool,
     pub samples: usize,
     pub omitted: usize,
     pub heights: Option<[f64; 2]>,
@@ -46,8 +50,10 @@ impl Default for ViewState {
             branch: String::new(),
             x_range: [-5., 5.],
             y_range: [-5., 5.],
+            parameters: BTreeMap::new(),
             orbit: [0.7, 0.6, 1.],
             wire: true,
+            sampling: false,
             samples: 0,
             omitted: 0,
             heights: None,
@@ -71,15 +77,33 @@ pub struct Surface3d {
     state: Mutex<ViewState>,
     gpu: Mutex<Option<Gpu>>,
     ticket: AtomicU64,
+    worker: Mutex<SamplingQueue>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Select { id: u64 },
-    Compare { ids: Vec<u64> },
-    Range { x: [f64; 2], y: [f64; 2] },
-    Orbit { yaw: f32, pitch: f32, zoom: f32 },
-    Wire { enabled: bool },
+    Select {
+        id: u64,
+    },
+    Compare {
+        ids: Vec<u64>,
+    },
+    Parameters {
+        cell: u64,
+        values: BTreeMap<String, f64>,
+    },
+    Range {
+        x: [f64; 2],
+        y: [f64; 2],
+    },
+    Orbit {
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+    },
+    Wire {
+        enabled: bool,
+    },
     Reset,
 }
 pub fn initialize(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -139,9 +163,13 @@ fn apply_command(
     revision: u64,
 ) -> Result<ViewState, UiError> {
     let state = app.state::<Surface3d>();
+    let preview = matches!(command, Command::Parameters { .. });
     let resample = matches!(
         command,
-        Command::Select { .. } | Command::Compare { .. } | Command::Range { .. }
+        Command::Parameters { .. }
+            | Command::Select { .. }
+            | Command::Compare { .. }
+            | Command::Range { .. }
     );
     {
         let shared = app.state::<super::Shared>();
@@ -199,6 +227,19 @@ fn apply_command(
                 )?;
                 s.comparisons = ids;
             }
+            Command::Parameters { cell, values } => {
+                if s.cell != Some(cell) || s.generation != generation || s.revision != revision {
+                    return Err(error("revision_conflict"));
+                }
+                if values.is_empty()
+                    || values.iter().any(|(name, value)| {
+                        !s.parameters.contains_key(name) || !(-5.0..=5.0).contains(value)
+                    })
+                {
+                    return Err(error("surface_variable"));
+                }
+                s.parameters.extend(values);
+            }
             Command::Range { x, y } => set_ranges(&mut s, x, y)?,
             Command::Orbit { yaw, pitch, zoom } => {
                 if ![yaw, pitch, zoom].iter().all(|v| v.is_finite())
@@ -212,13 +253,12 @@ fn apply_command(
             Command::Wire { enabled } => s.wire = enabled,
             Command::Reset => s.orbit = ViewState::default().orbit,
         }
-        s.generation = generation;
         if resample {
             state.ticket.fetch_add(1, Ordering::AcqRel);
         }
     }
     if resample {
-        refresh(app)
+        schedule_sampling(app, preview)
     } else {
         publish(app)
     }
@@ -255,11 +295,7 @@ fn set_ranges(state: &mut ViewState, x: [f64; 2], y: [f64; 2]) -> Result<(), UiE
     Ok(())
 }
 fn accepts(a: Option<&Assumption>, v: f64) -> bool {
-    a.is_none_or(|a| {
-        !(a.nonzero && v == 0.
-            || a.domain == Domain::Positive && v <= 0.
-            || a.domain == Domain::Nonnegative && v < 0.)
-    })
+    a.is_none_or(|a| a.accepts_real_sample(v))
 }
 struct Mesh {
     surface_lines: usize,
@@ -269,33 +305,61 @@ struct Mesh {
     omitted: usize,
     heights: [f64; 2],
 }
+fn surface_root(graph: &Graph, root: Id) -> Result<Id, &'static str> {
+    match graph.nodes[root] {
+        Node::Equation(_, rhs) if graph.dependent_symbol(root).as_deref() == Some("z") => Ok(rhs),
+        Node::Equation(..) => Err("surface_equation"),
+        _ => Ok(root),
+    }
+}
+
 fn sample(
     graph: &Graph,
     root: Id,
     assumptions: &BTreeMap<String, Assumption>,
     x_range: [f64; 2],
     y_range: [f64; 2],
+    parameters: &BTreeMap<String, f64>,
 ) -> Result<Mesh, &'static str> {
-    sample_resolution(graph, root, STEPS, assumptions, x_range, y_range)
+    sample_resolution(
+        graph,
+        root,
+        STEPS,
+        assumptions,
+        x_range,
+        y_range,
+        parameters,
+    )
 }
 fn sample_resolution(
     graph: &Graph,
-    mut root: Id,
+    root: Id,
     steps: usize,
     assumptions: &BTreeMap<String, Assumption>,
     x_range: [f64; 2],
     y_range: [f64; 2],
+    parameters: &BTreeMap<String, f64>,
 ) -> Result<Mesh, &'static str> {
-    if let Node::Equation(a, b) = graph.nodes[root] {
-        if matches!(&graph.nodes[a],Node::Symbol(s) if s=="z") {
-            root = b
-        } else {
-            return Err("surface_equation");
+    let root = surface_root(graph, root)?;
+    for name in graph
+        .symbols(root)
+        .iter()
+        .filter(|s| s.as_str() != "x" && s.as_str() != "y")
+    {
+        let value = parameters.get(name).ok_or("surface_variable")?;
+        if !accepts(assumptions.get(name), *value) {
+            return Err("domain_error");
         }
     }
-    if graph.symbols(root).iter().any(|s| s != "x" && s != "y") {
-        return Err("surface_variable");
-    }
+    let mut sampler = graph.numeric_sampler(root).map_err(|_| "domain_error")?;
+    let mut bindings = parameters.clone();
+    bindings.insert("x".into(), 0.);
+    bindings.insert("y".into(), 0.);
+    let mut evaluate = |x, y| {
+        *bindings.get_mut("x").unwrap() = x;
+        *bindings.get_mut("y").unwrap() = y;
+        sampler.evaluate(&bindings)
+    };
     let n = steps + 1;
     let mut values = vec![None; n * n];
     let mut min = f64::INFINITY;
@@ -308,7 +372,7 @@ fn sample_resolution(
             if !accepts(assumptions.get("x"), x) || !accepts(assumptions.get("y"), y) {
                 continue;
             }
-            if let Ok(z) = graph.numeric(root, &BTreeMap::from([("x".into(), x), ("y".into(), y)]))
+            if let Ok(z) = evaluate(x, y)
                 && z.is_finite()
                 && z.abs() <= 1e12
             {
@@ -334,7 +398,15 @@ fn sample_resolution(
                 || second(values[(i-1)*n+j], values[i*n+j], values[(i+1)*n+j])
         }));
         if curved {
-            return sample_resolution(graph, root, steps * 2, assumptions, x_range, y_range);
+            return sample_resolution(
+                graph,
+                root,
+                steps * 2,
+                assumptions,
+                x_range,
+                y_range,
+                parameters,
+            );
         }
     }
     // Probe cell centers as well: a coarse lattice can alias a curved surface
@@ -353,7 +425,7 @@ fn sample_resolution(
                 .into_iter()
                 .map(|v| v.unwrap() * 0.25)
                 .sum::<f64>();
-                match graph.numeric(root, &BTreeMap::from([("x".into(), x), ("y".into(), y)])) {
+                match evaluate(x, y) {
                     Ok(z) if z.is_finite() && z.abs() <= 1e12 => {
                         let error = (z - expected).abs();
                         let rounding = 128. * f64::EPSILON * z.abs().max(expected.abs()).max(span);
@@ -364,7 +436,15 @@ fn sample_resolution(
             })
         });
         if mismatch {
-            return sample_resolution(graph, root, steps * 2, assumptions, x_range, y_range);
+            return sample_resolution(
+                graph,
+                root,
+                steps * 2,
+                assumptions,
+                x_range,
+                y_range,
+                parameters,
+            );
         }
     }
     let flat = span == 0.;
@@ -395,7 +475,7 @@ fn sample_resolution(
             let y = y_range[0] + (y_range[1] - y_range[0]) * (i as f64 + 0.5) / steps as f64;
             if !accepts(assumptions.get("x"), x)
                 || !accepts(assumptions.get("y"), y)
-                || !matches!(graph.numeric(root, &BTreeMap::from([("x".into(), x), ("y".into(), y)])), Ok(z) if z.is_finite() && z.abs() <= 1e12)
+                || !matches!(evaluate(x, y), Ok(z) if z.is_finite() && z.abs() <= 1e12)
             {
                 continue;
             }
@@ -476,6 +556,7 @@ fn sample_group(
     assumptions: &BTreeMap<String, Assumption>,
     x: [f64; 2],
     y: [f64; 2],
+    parameters: &BTreeMap<String, f64>,
 ) -> (Option<Mesh>, Vec<LayerState>) {
     let mut meshes = Vec::new();
     let mut layers = Vec::new();
@@ -483,7 +564,7 @@ fn sample_group(
         let color = COLORS[index % COLORS.len()];
         let result = root
             .ok_or("missing_reference")
-            .and_then(|root| sample(graph, root, assumptions, x, y));
+            .and_then(|root| sample(graph, root, assumptions, x, y, parameters));
         let mut layer = LayerState {
             id: *id,
             name: name.clone(),
@@ -582,76 +663,150 @@ pub fn document_changed(app: &tauri::AppHandle) {
     {
         let state = app.state::<Surface3d>();
         let mut view = state.state.lock().unwrap();
+        view.parameters.clear();
         view.cell = cell;
         view.comparisons.clear();
         view.layers.clear();
     }
     refresh(app);
 }
+struct SamplingJob {
+    ticket: u64,
+    graph: Graph,
+    inputs: Vec<(u64, String, Option<Id>)>,
+    assumptions: BTreeMap<String, Assumption>,
+    view: ViewState,
+}
+
+#[derive(Default)]
+struct SamplingQueue {
+    running: bool,
+    latest: Option<SamplingJob>,
+}
+
+fn sync_parameters(
+    view: &mut ViewState,
+    graph: &Graph,
+    roots: impl Iterator<Item = Id>,
+    assumptions: &BTreeMap<String, Assumption>,
+    generation: u64,
+    branch: &str,
+) {
+    let previous = std::mem::take(&mut view.parameters);
+    let same_context = view.generation == generation && view.branch == branch;
+    for root in roots.filter_map(|root| surface_root(graph, root).ok()) {
+        for symbol in graph.symbols(root) {
+            if symbol != "x" && symbol != "y" {
+                let value = previous
+                    .get(&symbol)
+                    .copied()
+                    .filter(|_| same_context)
+                    .unwrap_or_else(|| {
+                        // Start on a permitted slider notch if the domain contains one.
+                        let condition = assumptions.get(&symbol);
+                        [1., -1.]
+                            .into_iter()
+                            .chain((-500..=500).map(|i| f64::from(i) / 100.))
+                            .find(|&value| accepts(condition, value))
+                            .unwrap_or(1.)
+                    });
+                view.parameters.insert(symbol, value);
+            }
+        }
+    }
+}
+
 pub fn refresh(app: &tauri::AppHandle) {
+    schedule_sampling(app, false);
+}
+
+fn schedule_sampling(app: &tauri::AppHandle, preview: bool) {
     let state = app.state::<Surface3d>();
-    let (ticket, view) = {
+    let launch = {
         let shared = app.state::<super::Shared>();
         let session = shared.0.lock().unwrap();
+        let p = session.core.project();
         let mut s = state.state.lock().unwrap();
         if s.generation != session.generation() {
-            s.generation = session.generation();
-            s.cell = session.core.project().current().selected;
+            s.cell = p.current().selected;
             s.comparisons.clear();
         }
-        let ticket = state.ticket.fetch_add(1, Ordering::AcqRel) + 1;
-        s.status = "working".into();
-        s.layers.clear();
-        s.samples = 0;
-        s.omitted = 0;
-        s.heights = None;
-        (ticket, s.clone())
+        let inputs: Vec<_> = s
+            .cell
+            .into_iter()
+            .chain(s.comparisons.iter().copied())
+            .map(|id| {
+                let cell = p.current().cells.iter().find(|cell| cell.id == id);
+                (
+                    id,
+                    cell.map(|c| c.name.clone())
+                        .unwrap_or_else(|| format!("#{id}")),
+                    cell.map(|c| c.resolved_root.unwrap_or(c.root)),
+                )
+            })
+            .collect();
+        sync_parameters(
+            &mut s,
+            &p.graph,
+            inputs.iter().filter_map(|input| input.2),
+            &p.current().assumptions,
+            session.generation(),
+            &p.active,
+        );
+        s.sampling = true;
+        if !preview || s.status != "ready" {
+            s.status = "working".into();
+            s.layers.clear();
+            s.samples = 0;
+            s.omitted = 0;
+            s.heights = None;
+        }
+        s.generation = session.generation();
+        s.revision = p.revision;
+        s.branch.clone_from(&p.active);
+        let mut queue = state.worker.lock().unwrap();
+        queue.latest = Some(SamplingJob {
+            ticket: state.ticket.fetch_add(1, Ordering::AcqRel) + 1,
+            graph: p.graph.clone(),
+            inputs,
+            assumptions: p.current().assumptions.clone(),
+            view: s.clone(),
+        });
+        !std::mem::replace(&mut queue.running, true)
     };
     publish(app);
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let (g, inputs, a, revision, branch, generation) = {
-            let shared = app.state::<super::Shared>();
-            let session = shared.0.lock().unwrap();
-            let p = session.core.project();
-            let ids = view
-                .cell
-                .into_iter()
-                .chain(view.comparisons.iter().copied());
-            let inputs = ids
-                .map(|id| {
-                    let c = p.current().cells.iter().find(|c| c.id == id);
-                    (
-                        id,
-                        c.map(|c| c.name.clone())
-                            .unwrap_or_else(|| format!("#{id}")),
-                        c.map(|c| c.resolved_root.unwrap_or(c.root)),
-                    )
-                })
-                .collect::<Vec<_>>();
-            (
-                p.graph.clone(),
-                inputs,
-                p.current().assumptions.clone(),
-                p.revision,
-                p.active.clone(),
-                session.generation(),
-            )
+    if launch {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || sample_pending(&app));
+    }
+}
+
+fn sample_pending(app: &tauri::AppHandle) {
+    let state = app.state::<Surface3d>();
+    loop {
+        let job = {
+            let mut queue = state.worker.lock().unwrap();
+            let Some(job) = queue.latest.take() else {
+                queue.running = false;
+                return;
+            };
+            job
         };
-        if generation != view.generation {
-            return;
-        }
-        let (result, layers) = sample_group(&g, &inputs, &a, view.x_range, view.y_range);
-        let state = app.state::<Surface3d>();
-        // Guard the generation check and publication with the same state lock as commands.
+        let view = job.view;
+        let (result, layers) = sample_group(
+            &job.graph,
+            &job.inputs,
+            &job.assumptions,
+            view.x_range,
+            view.y_range,
+            &view.parameters,
+        );
         let mut s = state.state.lock().unwrap();
-        if state.ticket.load(Ordering::Acquire) != ticket {
-            return;
+        if state.ticket.load(Ordering::Acquire) != job.ticket {
+            continue;
         }
-        s.generation = generation;
+        s.sampling = false;
         s.layers = layers;
-        s.revision = revision;
-        s.branch = branch;
         let mut gpu = state.gpu.lock().unwrap();
         match result {
             Some(mesh) => {
@@ -684,8 +839,8 @@ pub fn refresh(app: &tauri::AppHandle) {
         }
         drop(gpu);
         drop(s);
-        publish(&app);
-    });
+        publish(app);
+    }
 }
 #[derive(Clone, Serialize)]
 struct AxisFrame {
@@ -802,7 +957,15 @@ mod tests {
     fn surface_sampling_masks_domains_and_retains_exact_extents() {
         let mut g = Graph::default();
         let root = symbio_core::parser::parse(&mut g, "x^2-y^2").unwrap();
-        let m = sample(&g, root, &BTreeMap::new(), [-2., 2.], [-2., 2.]).unwrap();
+        let m = sample(
+            &g,
+            root,
+            &BTreeMap::new(),
+            [-2., 2.],
+            [-2., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(m.samples, 4225);
         assert_eq!(m.heights, [-4., 4.]);
         assert!(!m.triangles.is_empty());
@@ -817,11 +980,27 @@ mod tests {
     fn holes_are_not_bridged_and_unsupported_symbols_reject() {
         let mut g = Graph::default();
         let root = symbio_core::parser::parse(&mut g, "1/x").unwrap();
-        let m = sample(&g, root, &BTreeMap::new(), [-2., 2.], [-2., 2.]).unwrap();
+        let m = sample(
+            &g,
+            root,
+            &BTreeMap::new(),
+            [-2., 2.],
+            [-2., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(m.omitted, 65);
         let root = symbio_core::parser::parse(&mut g, "t+x").unwrap();
         assert_eq!(
-            sample(&g, root, &BTreeMap::new(), [-2., 2.], [-2., 2.]).err(),
+            sample(
+                &g,
+                root,
+                &BTreeMap::new(),
+                [-2., 2.],
+                [-2., 2.],
+                &BTreeMap::new()
+            )
+            .err(),
             Some("surface_variable")
         );
     }
@@ -854,12 +1033,12 @@ mod semantic_tests {
                 ..Default::default()
             },
         )]);
-        let m = sample(&g, root, &a, [-2., 2.], [-2., 2.]).unwrap();
+        let m = sample(&g, root, &a, [-2., 2.], [-2., 2.], &BTreeMap::new()).unwrap();
         assert_eq!(m.samples, 33 * 65);
         assert_eq!(m.omitted, 32 * 65);
         let bad = symbio_core::latex::parse(&mut g, "x^2+y^2=1").unwrap();
         assert_eq!(
-            sample(&g, bad, &a, [-2., 2.], [-2., 2.]).err(),
+            sample(&g, bad, &a, [-2., 2.], [-2., 2.], &BTreeMap::new()).err(),
             Some("surface_equation")
         );
     }
@@ -883,10 +1062,26 @@ mod range_tests {
     fn separate_domains_change_numeric_bounds_independently() {
         let mut g = Graph::default();
         let root = symbio_core::parser::parse(&mut g, "x+10*y").unwrap();
-        let mesh = sample(&g, root, &BTreeMap::new(), [-2., 2.], [10., 30.]).unwrap();
+        let mesh = sample(
+            &g,
+            root,
+            &BTreeMap::new(),
+            [-2., 2.],
+            [10., 30.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(mesh.heights, [98., 302.]);
         assert_eq!(mesh.samples, 4225);
-        let changed = sample(&g, root, &BTreeMap::new(), [-1., 1.], [10., 30.]).unwrap();
+        let changed = sample(
+            &g,
+            root,
+            &BTreeMap::new(),
+            [-1., 1.],
+            [10., 30.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(changed.heights, [99., 301.]);
     }
     #[test]
@@ -950,7 +1145,14 @@ mod comparison_tests {
     fn flat_planes_keep_their_absolute_height_separation() {
         let mut g = Graph::default();
         let inputs = [input(&mut g, 1, "0"), input(&mut g, 2, "10")];
-        let (mesh, layers) = sample_group(&g, &inputs, &BTreeMap::new(), [-2., 2.], [-2., 2.]);
+        let (mesh, layers) = sample_group(
+            &g,
+            &inputs,
+            &BTreeMap::new(),
+            [-2., 2.],
+            [-2., 2.],
+            &BTreeMap::new(),
+        );
         let mesh = mesh.unwrap();
         assert_eq!(mesh.heights, [0., 10.]);
         assert_eq!(mesh.samples, 8450);
@@ -961,6 +1163,7 @@ mod comparison_tests {
             &BTreeMap::new(),
             [-2., 2.],
             [-2., 2.],
+            &BTreeMap::new(),
         )
         .unwrap()
         .triangles
@@ -987,7 +1190,14 @@ mod comparison_tests {
     fn curves_share_one_height_scale_and_small_values_are_not_flattened() {
         let mut g = Graph::default();
         let inputs = [input(&mut g, 1, "x"), input(&mut g, 2, "2*x")];
-        let (mesh, _) = sample_group(&g, &inputs, &BTreeMap::new(), [-1., 1.], [2., 3.]);
+        let (mesh, _) = sample_group(
+            &g,
+            &inputs,
+            &BTreeMap::new(),
+            [-1., 1.],
+            [2., 3.],
+            &BTreeMap::new(),
+        );
         let mesh = mesh.unwrap();
         assert_eq!(mesh.heights, [-2., 2.]);
         let count = sample(
@@ -996,6 +1206,7 @@ mod comparison_tests {
             &BTreeMap::new(),
             [-1., 1.],
             [2., 3.],
+            &BTreeMap::new(),
         )
         .unwrap()
         .triangles
@@ -1006,12 +1217,27 @@ mod comparison_tests {
                 .all(|v| v.position[1].abs() <= 0.625001)
         );
         let tiny = [input(&mut g, 3, "0"), input(&mut g, 4, "1/1000000000000")];
-        let (mesh, _) = sample_group(&g, &tiny, &BTreeMap::new(), [-1., 1.], [-1., 1.]);
+        let (mesh, _) = sample_group(
+            &g,
+            &tiny,
+            &BTreeMap::new(),
+            [-1., 1.],
+            [-1., 1.],
+            &BTreeMap::new(),
+        );
         let mesh = mesh.unwrap();
         assert!(mesh.triangles.iter().any(|v| v.position[1] > 1.2));
         assert!(mesh.triangles.iter().any(|v| v.position[1] < -1.2));
         let root = symbio_core::parser::parse(&mut g, "x/1000000000000").unwrap();
-        let m = sample(&g, root, &BTreeMap::new(), [-1., 1.], [-1., 1.]).unwrap();
+        let m = sample(
+            &g,
+            root,
+            &BTreeMap::new(),
+            [-1., 1.],
+            [-1., 1.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert!(m.triangles.iter().any(|v| v.position[1].abs() > 1.2));
     }
     #[test]
@@ -1022,7 +1248,14 @@ mod comparison_tests {
             input(&mut g, 2, "x+y"),
             (3, "deleted".into(), None),
         ];
-        let (mesh, layers) = sample_group(&g, &inputs, &BTreeMap::new(), [-1., 1.], [-1., 1.]);
+        let (mesh, layers) = sample_group(
+            &g,
+            &inputs,
+            &BTreeMap::new(),
+            [-1., 1.],
+            [-1., 1.],
+            &BTreeMap::new(),
+        );
         assert!(mesh.is_some());
         assert_eq!(layers[0].status, "surface_variable");
         assert_eq!(layers[1].status, "ready");
@@ -1034,13 +1267,21 @@ mod comparison_tests {
             &BTreeMap::new(),
             [-1., 1.],
             [-1., 1.],
+            &BTreeMap::new(),
         );
         assert!(mesh.is_none());
         assert!(layers.iter().all(|l| l.heights.is_none()));
         assert!(
-            sample_group(&g, &[], &BTreeMap::new(), [-1., 1.], [-1., 1.])
-                .0
-                .is_none()
+            sample_group(
+                &g,
+                &[],
+                &BTreeMap::new(),
+                [-1., 1.],
+                [-1., 1.],
+                &BTreeMap::new()
+            )
+            .0
+            .is_none()
         );
     }
     #[test]
@@ -1054,7 +1295,14 @@ mod comparison_tests {
                 ..Default::default()
             },
         )]);
-        let (mesh, layers) = sample_group(&g, &inputs, &assumptions, [-1., 1.], [10., 30.]);
+        let (mesh, layers) = sample_group(
+            &g,
+            &inputs,
+            &assumptions,
+            [-1., 1.],
+            [10., 30.],
+            &BTreeMap::new(),
+        );
         let mesh = mesh.unwrap();
         assert_eq!(mesh.samples, 2 * 32 * 65);
         assert!(layers.iter().all(|l| l.omitted == 33 * 65));
@@ -1065,7 +1313,14 @@ mod comparison_tests {
                 .all(f32::is_finite)
         );
         let first = mesh.heights;
-        let (changed, _) = sample_group(&g, &inputs, &assumptions, [1., 2.], [-1., 1.]);
+        let (changed, _) = sample_group(
+            &g,
+            &inputs,
+            &assumptions,
+            [1., 2.],
+            [-1., 1.],
+            &BTreeMap::new(),
+        );
         assert_ne!(first, changed.unwrap().heights);
     }
     #[test]
@@ -1078,9 +1333,17 @@ mod comparison_tests {
             &BTreeMap::new(),
             [-1., 1.],
             [-1., 1.],
+            &BTreeMap::new(),
         )
         .unwrap();
-        let (mesh, _) = sample_group(&g, &inputs, &BTreeMap::new(), [-1., 1.], [-1., 1.]);
+        let (mesh, _) = sample_group(
+            &g,
+            &inputs,
+            &BTreeMap::new(),
+            [-1., 1.],
+            [-1., 1.],
+            &BTreeMap::new(),
+        );
         let mesh = mesh.unwrap();
         assert_eq!(mesh.heights, reference.heights);
         assert_eq!(mesh.triangles.len(), reference.triangles.len());
@@ -1115,10 +1378,12 @@ mod adaptive_sampling_tests {
         let wave = symbio_core::parser::parse(&mut g, "sin(40*x)*cos(30*y)").unwrap();
         let a = BTreeMap::new();
         assert_eq!(
-            sample(&g, plane, &a, [-2., 2.], [-2., 2.]).unwrap().samples,
+            sample(&g, plane, &a, [-2., 2.], [-2., 2.], &BTreeMap::new())
+                .unwrap()
+                .samples,
             65 * 65
         );
-        let m = sample(&g, wave, &a, [-2., 2.], [-2., 2.]).unwrap();
+        let m = sample(&g, wave, &a, [-2., 2.], [-2., 2.], &BTreeMap::new()).unwrap();
         assert_eq!(m.samples, 129 * 129);
         assert_eq!(m.omitted, 0);
         assert!(
@@ -1136,14 +1401,29 @@ mod midpoint_sampling_tests {
     fn lattice_aligned_oscillations_are_not_treated_as_flat() {
         let mut g = Graph::default();
         let root = symbio_core::parser::parse(&mut g, "cos(201.06192982974676*x)+y").unwrap();
-        let m = sample(&g, root, &BTreeMap::new(), [0., 2.], [0., 2.]).unwrap();
+        let m = sample(
+            &g,
+            root,
+            &BTreeMap::new(),
+            [0., 2.],
+            [0., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(m.samples, 129 * 129);
         assert!(m.heights[0] < -0.99 && m.heights[1] > 0.99);
         let flat = symbio_core::parser::parse(&mut g, "3").unwrap();
         assert_eq!(
-            sample(&g, flat, &BTreeMap::new(), [0., 2.], [0., 2.])
-                .unwrap()
-                .samples,
+            sample(
+                &g,
+                flat,
+                &BTreeMap::new(),
+                [0., 2.],
+                [0., 2.],
+                &BTreeMap::new()
+            )
+            .unwrap()
+            .samples,
             65 * 65
         );
     }
@@ -1156,7 +1436,16 @@ mod interior_domain_tests {
     fn valid_corners_do_not_bridge_an_undefined_cell_center() {
         let mut g = Graph::default();
         let root = symbio_core::parser::parse(&mut g, "sqrt((x-0.00390625)^2-0.000001)").unwrap();
-        let m = sample_resolution(&g, root, 128, &BTreeMap::new(), [0., 1.], [0., 1.]).unwrap();
+        let m = sample_resolution(
+            &g,
+            root,
+            128,
+            &BTreeMap::new(),
+            [0., 1.],
+            [0., 1.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(m.omitted, 0); // All grid points are valid, unlike the interior.
         let hole = -2. + 4. * 0.00390625;
         for triangle in m.triangles.as_chunks::<3>().0 {
@@ -1169,6 +1458,150 @@ mod interior_domain_tests {
                 .map(|v| v.position[0])
                 .fold(f32::NEG_INFINITY, f32::max);
             assert!(!(min < hole && max > hole));
+        }
+    }
+}
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::*;
+    use symbio_core::latex;
+
+    #[test]
+    fn saddle_and_comparison_share_a_parameter_and_respect_its_domain() {
+        let mut graph = Graph::default();
+        let saddle = latex::parse(&mut graph, "z=a(x^2-y^2)").unwrap();
+        let plane = latex::parse(&mut graph, "a+x").unwrap();
+        let other = latex::parse(&mut graph, "y").unwrap();
+        let inputs = [
+            (1, "s".into(), Some(saddle)),
+            (2, "p".into(), Some(plane)),
+            (3, "y".into(), Some(other)),
+        ];
+        let mut view = ViewState::default();
+        sync_parameters(
+            &mut view,
+            &graph,
+            inputs.iter().filter_map(|v| v.2),
+            &BTreeMap::new(),
+            1,
+            "main",
+        );
+        assert_eq!(view.parameters, BTreeMap::from([("a".into(), 1.)]));
+        let assumptions = BTreeMap::from([(
+            "a".into(),
+            Assumption {
+                domain: Domain::Positive,
+                ..Default::default()
+            },
+        )]);
+        for coefficient in [0.5, 2., -1.] {
+            view.parameters.insert("a".into(), coefficient);
+            let (_, layers) = sample_group(
+                &graph,
+                &inputs,
+                &assumptions,
+                [-2., 2.],
+                [-2., 2.],
+                &view.parameters,
+            );
+            if coefficient > 0. {
+                assert_eq!(
+                    layers[0].heights,
+                    Some([-4. * coefficient, 4. * coefficient])
+                );
+                assert_eq!(
+                    layers[1].heights,
+                    Some([coefficient - 2., coefficient + 2.])
+                );
+            } else {
+                assert!(
+                    layers[..2]
+                        .iter()
+                        .all(|layer| layer.status == "domain_error")
+                );
+            }
+            assert_eq!(layers[2].heights, Some([-2., 2.]));
+        }
+    }
+
+    #[test]
+    fn negative_parameter_starts_in_domain_and_masks_excluded_axis_samples() {
+        let mut graph = Graph::default();
+        let root = latex::parse(&mut graph, "a+x").unwrap();
+        let mut view = ViewState::default();
+        let negative = Assumption {
+            domain: Domain::Negative,
+            ..Default::default()
+        };
+        let assumptions = BTreeMap::from([("a".into(), negative.clone()), ("x".into(), negative)]);
+        sync_parameters(
+            &mut view,
+            &graph,
+            [root].into_iter(),
+            &assumptions,
+            1,
+            "main",
+        );
+        assert_eq!(view.parameters["a"], -1.);
+        let mesh = sample(
+            &graph,
+            root,
+            &assumptions,
+            [-2., 2.],
+            [-2., 2.],
+            &view.parameters,
+        )
+        .unwrap();
+        assert_eq!(mesh.samples, 32 * 65);
+        assert_eq!(mesh.heights, [-3., -1.0625]);
+    }
+
+    #[test]
+    fn moving_the_parameter_moves_the_hole_and_new_contexts_start_fresh() {
+        let mut graph = Graph::default();
+        let root = latex::parse(&mut graph, "1/(x-a)").unwrap();
+        let implicit = latex::parse(&mut graph, "z=z+x").unwrap();
+        assert_eq!(surface_root(&graph, implicit), Err("surface_equation"));
+        let mut view = ViewState {
+            generation: 7,
+            branch: "main".into(),
+            parameters: BTreeMap::from([("a".into(), 0.5), ("unused".into(), 2.)]),
+            ..Default::default()
+        };
+        sync_parameters(
+            &mut view,
+            &graph,
+            [root].into_iter(),
+            &BTreeMap::new(),
+            7,
+            "main",
+        );
+        assert_eq!(view.parameters, BTreeMap::from([("a".into(), 0.5)]));
+        let mesh = sample(
+            &graph,
+            root,
+            &BTreeMap::new(),
+            [-2., 2.],
+            [-2., 2.],
+            &view.parameters,
+        )
+        .unwrap();
+        assert_eq!(mesh.omitted, 65);
+        assert!(mesh.triangles.as_chunks::<3>().0.iter().all(|t| {
+            t.iter().all(|v| v.position[0] < 0.5) || t.iter().all(|v| v.position[0] > 0.5)
+        }));
+        for (generation, branch) in [(7, "other"), (8, "main")] {
+            view.parameters.insert("a".into(), 3.);
+            sync_parameters(
+                &mut view,
+                &graph,
+                [root].into_iter(),
+                &BTreeMap::new(),
+                generation,
+                branch,
+            );
+            assert_eq!(view.parameters["a"], 1.);
         }
     }
 }

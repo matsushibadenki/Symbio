@@ -153,11 +153,13 @@ Cell IDs remain stable. SEG node IDs can change during collection and must be in
 
 ## 3D surfaces in the central workspace
 
-The default workspace has three columns: Objects on the left, a wide Notebook / 3D tab group in the center, and Structure & history on the right. Notebook is initially selected. Both central panels can still be split, docked or floated independently. Use **Reset workspace** to apply this default to an existing saved layout. Select a cell from its menu, use a cell's cube button, or press **+** to add a `sin(x) cos(y)` example. Expression / LaTeX definitions and resolved cell references use the same SEG as computation. Scalar expressions are shown as `z = f(x, y)`; explicit equations such as `z=x^2-y^2` are also accepted.
+The default workspace has three columns: Objects on the left, a wide Notebook / 3D tab group in the center, and Structure & history on the right. Notebook is initially selected. Both central panels can still be split, docked or floated independently. Use **Reset workspace** to apply this default to an existing saved layout. Select a cell from its menu, use a cell's cube button, or press **+** to add an `sin(a·x) cos(y)` example. Expression / LaTeX definitions and resolved cell references use the same SEG as computation. Scalar expressions are shown as `z = f(x, y)`; explicit equations such as `z=x^2-y^2` are also accepted.
+
+For a surface such as `z=a(x^2-y^2)`, open **Surface parameters** in the 3D toolbar. Each free scalar besides x and y starts at 1 and has a slider from −5 to 5 in steps of 0.01. The same symbol controls all selected comparison surfaces. The status bar indicates when Rust is resampling the view. Dragging is a preview. **Apply values to [cell name]** records an exact decimal substitution in the primary notebook cell and preserves its authored formula. Undo restores the previous calculation. Switching documents or branches resets the preview values.
 
 Drag to orbit and scroll to zoom. Arrow keys rotate, **+ / −** zoom, and **Home** resets the camera. The x and y rows set independent minimum / maximum bounds; either checkmark applies both rows atomically. The grid button toggles surface lines, colored x/y/z rulers and their numeric ticks. Ruler values use the original mathematical coordinates, including the unscaled z values. Labels follow the native camera while rotating, zooming, resizing or floating the panel; crowded or off-screen labels are suppressed. Applying formula, reference or assumption changes regenerates the selected surface automatically; uncommitted drafts do not change it.
 
-Rust samples a bounded 65 × 65 grid and builds a shaded triangle mesh. The native wgpu surface renders behind a transparent control WebView; vertices, depth buffers and frames stay in Rust/GPU memory. Height is scaled to fit, with original z bounds displayed. Undefined samples and triangles adjacent to missing points are omitted; steep sampled jumps are also masked, which is a visualization heuristic rather than a proof of continuity. The display is a float64 approximation without an error guarantee. General implicit surfaces, parametric geometry and arbitrary variables beyond x/y are not supported. Camera and range are session view state; authored equations remain in the saved document.
+Rust samples a bounded 65 × 65 grid and builds a shaded triangle mesh. The native wgpu surface renders behind a transparent control WebView; vertices, depth buffers and frames stay in Rust/GPU memory. Height is scaled to fit, with original z bounds displayed. Undefined samples and triangles adjacent to missing points are omitted; steep sampled jumps are also masked, which is a visualization heuristic rather than a proof of continuity. The display is a float64 approximation without an error guarantee. General implicit surfaces and parametric geometry are outside the current renderer. Camera and range are session view state; authored equations remain in the saved document.
 
 ## KOMYAKU integration
 
@@ -175,12 +177,12 @@ KOMYAKU's **↙ .symbio** reads the selected equation from the active branch of 
 
 - SEG is an immutable, structurally shared DAG. Structural identity is distinct from mathematical equivalence.
 - Integers, rationals and finite decimal input are exact. Arbitrary-precision floating point, complex numeric evaluation and certified interval arithmetic are unavailable.
-- `sqrt(x^2)` simplifies to `abs(x)` for real `x`, and to `x` for nonnegative or positive `x`. It remains unchanged for complex or unspecified domains. `x/x` is not cancelled without a nonzero assumption.
+- `sqrt(x^2)` simplifies to `abs(x)` for real `x`, to `x` for nonnegative or positive `x`, and to `−x` for nonpositive or negative `x`. It remains unchanged for complex or unspecified domains. `x/x` is not cancelled without a nonzero assumption.
 - Rational-coefficient, single-variable polynomials up to degree 32 support expansion, differentiation and integration. Differentiation also covers selected elementary functions. General integration, factorization and higher-degree equation solving are unsupported.
 - Cell references and recalculation are local to the active branch. References must name existing cells. Dependency expansion is bounded by the graph, source and nesting limits; unused nodes are collected automatically or through the inspector. The 16,000-node limit still bounds live structure and individual operations.
 - Results are `symbolic` or `approximate`. `conjecture` is a reserved data type. The release does not issue `verified` or `certified_numeric` results or claim formal proofs or certified numerical errors.
 - `.symbio` v1 is readable JSON. SQLite containers, content-addressed data, complete event replay and branch merging remain future work. The audit retains 256 events; Undo stacks are not persisted.
-- The optional AI Research dialog connects to OpenAI, Google Gemini or a loopback model server when you submit a question. It runs mathematical tool calls in the Rust kernel and shows the evidence alongside the model response. See [AI research setup](docs/ai-research.md).
+- The optional AI Research dialog connects to OpenAI, Google Gemini or a loopback model server when you submit a question. It runs mathematical tool calls in the Rust kernel and shows the evidence alongside the model response. For real polynomial intersections, the local model extracts two curves and a domain. You can edit both curves or the domain, recalculate exact points offline, filter exact roots with intervals such as `(-1, 2/3]` or half-lines such as `[1/3, inf)`, and save the equation, assumptions and reproducible solve operation in a new branch. See [AI research setup](docs/ai-research.md).
 
 [Architecture](docs/architecture.md) · [Math API](docs/math-api.md) · [Roadmap](docs/roadmap.md) · [Provenance](docs/provenance.md) · [Validation](docs/validation.md)
 
@@ -240,7 +242,7 @@ In the central **3D** tab, choose the primary cell, then use the layers icon to 
 
 All surfaces use the same x/y ranges and one shared z scale, including constant planes at different heights. Each layer reports its own errors, valid/omitted samples and height extent; a failed layer does not hide valid ones. The footer shows valid/selected surface counts. Legend tooltips show per-layer extents and sampling information. Surfaces are opaque, so rotate the view or remove a layer to inspect occluded geometry.
 
-Sampling remains a **65×65 float64 grid per surface**, without certified errors, adaptive refinement or publication export. Meshes, shared coordinate transforms and GPU buffers remain in Rust/wgpu. Only selections, camera/ranges and small layer/axis metadata cross the WebView bridge. Comparison selection is temporary and resets on document switches or Save As; it does not edit expressions or research history.
+Each surface starts with a **65×65 float64 grid** and can refine once to 129×129 based on sampled curvature or a midpoint mismatch. Meshes, shared coordinate transforms and GPU buffers remain in Rust/wgpu. Only selections, camera/ranges and small layer/axis metadata cross the WebView bridge. Comparison selection is temporary and resets on document switches or Save As; it does not edit expressions or research history.
 
 ### Optional factorization
 
@@ -259,6 +261,8 @@ New reproduction packages record a bounded exporter kernel manifest: build-targe
 Run `symbio-cli mcp` for stateless Rust calculations and LaTeX previews over MCP stdio. Tools return structured SEG, MathML and mathematical evidence through published JSON Schemas. They do not access open documents, write files, invoke external CAS or retain assumptions across calls. See [setup, protocol and limits](docs/mcp.md).
 
 ### Higher-degree polynomial equations
+
+Enter an equation in Expression or LaTeX mode and select **Count real roots** to count distinct roots in its current real domain. The Rust kernel handles rational polynomials up to degree 32, including irreducible cubic and higher-degree factors. For example, `(x-1)^4*x^2*(x+2)=0` has three distinct roots on `[-2, 1]` and one on `(-2, 1)`. Changing the domain recalculates the count. The same operation is available as `count_real_roots` through the CLI and MCP.
 
 With local SymPy configured, the equation action `x = ? · CAS` finds exact real roots when every rational factor has degree one or two (total degree ≤32). Rust checks the factor-product identity and solves every factor. Higher-degree residual factors reject the complete operation, so partial roots are never presented as all solutions. The original `x = ?` remains an offline quadratic solver. See [scope and evidence](docs/cas.md) and [an importable equation](examples/cas-polynomial.mathjson.json).
 

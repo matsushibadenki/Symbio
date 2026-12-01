@@ -1,3 +1,4 @@
+import {intersectionReview} from './intersection-review.js';
 import {researchContext,researchPrompt} from './research-context.js';
 import {researchBranchName,researchEdit,researchFormula} from './research-proposal.js';
 import {openHandwriting} from './handwriting.js';
@@ -5,6 +6,7 @@ import {compareDocumentSnapshot, inspectionKey} from './document-state.js';
 import {t,setLocale,locale} from './i18n.js';
 import {icon} from './icons.js';
 import {definitionOf,definitionChanged} from './graph-editor-state.js';
+import {parameterMenu, updateParameterInputs} from './surface-parameters.js';
 import {renderSurfaceAxes} from './surface-axes.js';
 import {dependencyLayout} from './dependency-layout.js';
 import {bindLatexPreview} from './latex-preview.js';
@@ -54,7 +56,7 @@ function showBranchComparison(){
  const side=(c)=>{
   if(!c)return el('div',{class:'comparison-side quiet',text:'—'});
   const box=el('div',{class:'comparison-side'},formula(c.mathml));for(const ref of box.querySelectorAll('[data-reference]')){ref.removeAttribute('role');ref.removeAttribute('tabindex');ref.removeAttribute('title');ref.removeAttribute('aria-label');}
-  if(c.calculation){const r=c.calculation,params=Object.entries({...r.bindings,...r.exact_bindings}).map(([k,v])=>k+' = '+v).join(', ');box.append(el('div',{class:'small',text:t(r.operation)+(r.variable&&['differentiate','integrate','solve'].includes(r.operation)?' · '+r.variable:'')+(params?' · '+params:'')}));}
+  if(c.calculation){const r=c.calculation,params=Object.entries({...r.bindings,...r.exact_bindings}).map(([k,v])=>k+' = '+v).join(', ');box.append(el('div',{class:'small',text:t(r.operation)+(r.variable&&['differentiate','integrate','solve','solve_polynomial','count_real_roots'].includes(r.operation)?' · '+r.variable:'')+(params?' · '+params:'')}));}
   if(c.output?.value!=null&&!c.result_mathml)box.append(el('div',{text:String(c.output.value)}));
   if(c.result_mathml)box.append(el('div',{class:'small',text:t('result')}),formula(c.result_mathml));
   if(c.output)box.append(el('div',{class:'small',text:t(c.output.trust)+' · '+t(c.output.precision)+' · '+c.output.engine}),...c.output.conditions.map(v=>el('div',{class:'small',text:conditionLabel(v)})));
@@ -62,7 +64,7 @@ function showBranchComparison(){
   if(c.note)box.append(el('div',{class:'comparison-note',text:c.note}));
   return box;
  };
- const assumption=(a)=>a?t(a.domain)+(a.nonzero?' · '+t('nonzero'):'')+(a.dimension?' · M '+a.dimension[0]+' L '+a.dimension[1]+' T '+a.dimension[2]:''):t('not_configured');
+ const assumption=(a)=>a?(a.domain.interval??t(a.domain))+(a.nonzero?' · '+t('nonzero'):'')+(a.dimension?' · M '+a.dimension[0]+' L '+a.dimension[1]+' T '+a.dimension[2]:''):t('not_configured');
  async function load(){const request=++serial;body.replaceChildren(el('p',{text:t('working')}));try{
   const data=await invoke('compare_branches',{base:baseline.active,target:target.value,generation:baseline.generation,revision:baseline.revision});
   if(request!==serial||!dialog.isConnected||current!==baseline)return;
@@ -84,7 +86,7 @@ function status(key,errorDetail=''){statusKey=key;detail=errorDetail;document.qu
 async function action(fn){if(busy||!api)return;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);status('working');try{await draftQueue;await fn();status('ready')}catch(e){status(e.code||'error',e.detail||e.message||'');if(['revision_conflict','document_changed'].includes(e.code))accept(await invoke('snapshot'));if(['layout_conflict','panel_error','layout_save_failed'].includes(e.code))applyLayout(await invoke('workspace_state'));}finally{busy=false;render();}}
 async function mutate(command){const s=await invoke('edit',{generation:current.generation,request:{expected_revision:current.revision,actor:'human',command}});accept(s);return s}
 function dockCommand(command){return action(async()=>applyLayout(await invoke('workspace_command',{command,expectedRevision:layout.revision})))}
-function accept(s){const decision=compareDocumentSnapshot(current,s);if(decision==='ignore')return;if(current&&decision!=='replace'&&current.active===s.active&&s.cells.length>current.cells.length&&!current.cells.some(c=>c.id===s.selected))expandedEditors.add(`${s.active_document??s.project_id}:${s.active}:editor-${s.selected}`);if(current?.selected!==s.selected||decision==='replace')revealCell=s.selected;if(decision==='replace'){reproductionReport=null;reproductionPath=null;mathjsonPath=null;openmathPath=null;surface=null;surfaceAxes=null;drafts.clear();notePreviews.clear();expandedEditors.clear();graphEditing=null;keyboard=null;inspection=null;inspectionRequest=null;document.querySelectorAll('dialog').forEach(d=>d.close());}current=s;if(statusKey==='unsaved_changes'&&!s.dirty&&!pendingDrafts()){statusKey='ready';detail=''}if(!busy)render();refreshInspection();}
+function accept(s){const decision=compareDocumentSnapshot(current,s);if(decision==='ignore')return;if(current&&decision!=='replace'&&current.active===s.active&&s.cells.length>current.cells.length&&!current.cells.some(c=>c.id===s.selected))expandedEditors.add(`${s.active_document??s.project_id}:${s.active}:editor-${s.selected}`);if(current?.selected!==s.selected||decision==='replace')revealCell=s.selected;if(decision==='replace'){reproductionReport=null;reproductionPath=null;mathjsonPath=null;openmathPath=null;surface=null;surfaceAxes=null;drafts.clear();notePreviews.clear();expandedEditors.clear();graphEditing=null;keyboard=null;inspection=null;inspectionRequest=null;document.querySelectorAll('dialog').forEach(d=>d.close());}current=s;if(view==='surface' && decision==='replace')syncSurfaceForDocument(s.generation);if(statusKey==='unsaved_changes'&&!s.dirty&&!pendingDrafts()){statusKey='ready';detail=''}if(!busy)render();refreshInspection();}
 async function fileAction(command){await flushDrafts();if(command==='save'&&!current.path)command='save_as';const s=await invoke(command,{generation:current.generation});if(s)accept(s);}
 
 function applyLayout(s){if(layout&&s.revision<=layout.revision)return;layout=s;setLocale(s.locale);if(view==='notebook')revealCell=current?.selected;if(!busy)render();}
@@ -133,8 +135,29 @@ function objects(){
  return out;
 }
 function assumptionForm(symbol,a,inferred=false){
- const domains=el('select',{'aria-label':`${symbol} · ${t('assumptions')}`},...['unspecified','real','nonnegative','positive','complex'].map(d=>el('option',{value:d,text:t(d)})));domains.value=a.domain;const nonzero=el('input',{type:'checkbox',checked:a.nonzero});const dimensions=[0,1,2].map(i=>field('dimension',a.dimension?.[i]??'',{type:'number',min:-16,max:16,placeholder:['M','L','T'][i]}));
- const form=el('form',{class:'assumption',title:inferred?t('unassigned_domain_help'):'',onsubmit:e=>{e.preventDefault();const dimension=dimensions.every(d=>d.value==='')?null:dimensions.map(d=>Number(d.value));action(()=>mutate({method:'math.assume',symbol,assumption:{domain:domains.value,nonzero:nonzero.checked,dimension}}))}},el('div',{class:'assumption-top'},el('span',{class:'symbol',text:symbol}),domains,button('apply','check',()=>form.requestSubmit())),el('label',{},nonzero,t('nonzero')),el('div',{class:'dimension',title:t('dimension')},...dimensions));return form;
+ const domains=el('select',{'aria-label':`${symbol} · ${t('assumptions')}`},...['unspecified','real','nonnegative','positive','nonpositive','negative','interval','complex'].map(d=>el('option',{value:d,text:t(d==='interval'?'interval_domain':d)})));
+ domains.value=a.domain.interval?'interval':a.domain;
+ const bounds=field('interval_bounds',a.domain.interval??'',{placeholder:'[1/3, inf)',maxlength:520,dir:'ltr'});
+ function updateBounds(){bounds.hidden=domains.value!=='interval';bounds.required=!bounds.hidden;bounds.setCustomValidity('');}
+ updateBounds();
+ domains.addEventListener('change',updateBounds);
+ bounds.addEventListener('input',()=>bounds.setCustomValidity(''));
+ const nonzero=el('input',{type:'checkbox',checked:a.nonzero});
+ const dimensions=[0,1,2].map(i=>field('dimension',a.dimension?.[i]??'',{type:'number',min:-16,max:16,placeholder:['M','L','T'][i]}));
+ const form=el('form',{class:'assumption',title:inferred?t('unassigned_domain_help'):'',onsubmit:async event=>{
+  event.preventDefault();
+  const baseline=current;
+  const dimension=dimensions.every(d=>d.value==='')?null:dimensions.map(d=>Number(d.value));
+  const assumption={domain:domains.value,nonzero:nonzero.checked,dimension};
+  if(domains.value==='interval'){
+   const text=bounds.value;
+   try{assumption.domain={interval:await invoke('canonical_interval',{text})};}
+   catch{if(form.isConnected && bounds.value===text){bounds.setCustomValidity(t('invalid_interval'));bounds.reportValidity();}return;}
+   if(!form.isConnected || current!==baseline || domains.value!=='interval' || bounds.value!==text)return;
+  }
+  action(()=>mutate({method:'math.assume',symbol,assumption}));
+ }},el('div',{class:'assumption-top'},el('span',{class:'symbol',text:symbol}),domains,button('apply','check',()=>form.requestSubmit())),bounds,el('label',{},nonzero,t('nonzero')),el('div',{class:'dimension',title:t('dimension')},...dimensions));
+ return form;
 }
 function sectionKey(name){return `${current.active_document??current.project_id}:${current.active}:${name}`}
 function disclosure(name,title,...children){const key=sectionKey(name);const details=el('details',{class:'inspector-disclosure',...(expandedSections.has(key)?{open:''}:{})},el('summary',{},title),...children);details.addEventListener('toggle',()=>{if(details.open)expandedSections.add(key);else expandedSections.delete(key)});return details;}
@@ -167,7 +190,7 @@ async function editHandwriting(cell) {
  }
  });
 }
-function researchReview(proposal, baseline, dialog) {
+function researchReview(proposal, baseline, dialog, isCurrent = () => true) {
  const message=el('p',{'aria-live':'polite',class:'small',text:t('research_formula_only')});
  const assumptions=Object.entries(proposal.assumptions);
  const branch=assumptions.length?researchBranchName(baseline.branches):null;
@@ -179,6 +202,7 @@ function researchReview(proposal, baseline, dialog) {
   for(const control of buttons)control.disabled=true;
   try {
    await draftQueue;
+   if(!dialog.open || !isCurrent())return;
    accept(await invoke('edit',edit));
    dialog.close();
   } catch(error) {
@@ -188,14 +212,14 @@ function researchReview(proposal, baseline, dialog) {
   }
  }
  buttons.push(button('research_approve',null,()=>approve(null),branch?{}:{class:'primary'}));
- if(branch)buttons.push(button('research_approve_branch',null,()=>approve(branch),{class:'primary'}));
+ if(branch)buttons.push(button(proposal.solveFor?'research_approve_solution_branch':'research_approve_branch',null,()=>approve(branch),{class:'primary'}));
  return el('section',{class:'research-review'},
   el('strong',{text:t('research_proposed_formula')}),
   formula(proposal.mathml),
   assumptions.length?el('div',{},
    el('strong',{text:t('research_scratch_assumptions')}),
    el('ul',{},...assumptions.map(([symbol,value])=>el('li',{text:
-    conditionLabel(symbol+': '+value.domain+(value.nonzero?', nonzero':''))+
+    conditionLabel(symbol+': '+(value.domain.interval?'∈ '+value.domain.interval:value.domain)+(value.nonzero?', nonzero':''))+
     (value.dimension?' · M '+value.dimension[0]+' L '+value.dimension[1]+' T '+value.dimension[2]:'')})))):null,
   message,
   branch?el('p',{class:'small',text:t('research_branch_scope',{branch})}):null,
@@ -236,10 +260,12 @@ function showResearch() {
  const urlLabel = label('research_url',localBase);
  provider.addEventListener('change',()=>{
   urlLabel.hidden=provider.value!=='local';
+  intersections.hidden=provider.value!=='local';
   apiKey.value='';
  });
  const dialog = el('dialog',{class:'research-dialog','aria-label':t('research')});
  const submit = el('button',{type:'submit',text:t('research_send')});
+ const intersections=el('button',{type:'submit',title:t('research_intersections_help'),text:t('research_intersections')});
  const contextSnapshot=current;
  const context=researchContextPicker(contextSnapshot);
  const selected = current.cells.find(c=>c.id===current.selected);
@@ -249,7 +275,7 @@ function showResearch() {
   el('div',{class:'research-actions'},selected?button('research_insert','add',()=>{
    prompt.value += (prompt.value?'\n\n':'')+selected.name+' ['+selected.source_format+']\n'+selected.source;
    prompt.focus();
-  }):null,submit));
+  }):null,submit,intersections));
  let request=null;
  const cancel=button('research_cancel',null,cancelRequest,{hidden:''});
  function setRunning(running){
@@ -293,21 +319,29 @@ function showResearch() {
   setRunning(true);
   response.replaceChildren(el('p',{text:t('working')}));
   try {
-   const report=await invoke('run_research',{requestId:pending.id,provider:provider.value,model:model.value.trim(),prompt:question,
+   const report=await invoke('run_research',{intersections:event.submitter===intersections,requestId:pending.id,provider:provider.value,model:model.value.trim(),prompt:question,
     localBase:provider.value==='local'?localBase.value.trim():null,apiKey:apiKey.value||null});
    if(pending.cancelled||!dialog.isConnected)return;
    const evidence=report.evidence.map(({tool,arguments:args,result})=>{
     const cell=result.cell;
     const resultText=cell?.result_text||result.preview?.expression||t(cell?.calculation_error||result.error?.code||'no_result');
     const proposal=researchFormula(tool,args,result);
+    if(tool==='math_intersections'){
+     return intersectionReview({tool, arguments:args, result}, {
+      t,
+      calculate:draft=>invoke('review_intersections',{draft}),
+      approval:(proposal,isCurrent)=>researchReview(proposal,baseline,dialog,isCurrent),
+     });
+    }
     return el('details',{},el('summary',{text:tool+' · '+resultText}),
      proposal?researchReview(proposal,baseline,dialog):null,
      el('details',{},el('summary',{text:t('json')}),el('pre',{text:JSON.stringify({arguments:args,result},null,2)})));
    });
-   response.replaceChildren(el('h3',{text:t('research_answer')}),
-    el('div',{class:'research-answer',text:report.answer}),
+   response.replaceChildren(...(report.answer?[el('h3',{text:t('research_answer')}),
+    el('div',{class:'research-answer',text:report.answer})]:[]),
     el('h3',{text:t('research_evidence')}),...evidence,
     ...(evidence.length?[]:[el('p',{class:'small',text:t('research_no_evidence')})]));
+   if(event.submitter===intersections)response.scrollIntoView({block:'nearest'});
   } catch(error) {
    if(pending.cancelled||!dialog.isConnected)return;
    const [key,code]=String(error?.code||error).split(':');
@@ -358,7 +392,7 @@ function cell(c){
  const run=operation=>action(async()=>{if(operation==='substitute'){const values=Object.fromEntries([...exactInputs.querySelectorAll('input')].filter(n=>n.value.trim()).map(n=>[n.dataset.symbol,n.value.trim()]));if(!Object.keys(values).length)throw {code:'exact_bindings_required'};await commit(c);await mutate({method:'math.substitute',id:c.id,values});finishEdit();return;}const values={};if(operation==='evaluate'){for(const input of numericInputs.querySelectorAll('input')){if(input.value.trim()===''||!input.validity.valid||!Number.isFinite(input.valueAsNumber))throw {code:'numeric_bindings_required'};values[input.dataset.symbol]=input.valueAsNumber;}}await commit(c);await mutate({method:'math.transform',id:c.id,operation,variable:variable.value,bindings:values});finishEdit();});
  const contextual=el('span',{class:'context-operations'});let cellKind=c.kind||'scalar';
  function updateKind(result){const kind=result.kind||c.kind||'scalar';cellKind=kind;if(contextual.parentElement)contextual.parentElement.dataset.kind=kind;contextual.replaceChildren();
-  const operations=kind==='matrix'?{determinant:'det',inverse:'A⁻¹',transpose:'Aᵀ'}:kind==='equation'?{solve:'x = ?',solve_polynomial:'x = ? · CAS'}:{};
+  const operations=kind==='matrix'?{determinant:'det',inverse:'A⁻¹',transpose:'Aᵀ'}:kind==='equation'?{solve:'x = ?',count_real_roots:t('count_real_roots'),solve_polynomial:'x = ? · CAS'}:{};
   for(const [operation,glyph]of Object.entries(operations))contextual.append(el('button',{type:'button',title:t(operation),'aria-label':`${t(operation)} ${c.id}`,'data-operation':operation,onclick:()=>run(operation),...(operation==='solve_polynomial'&&!casRuntime?.python?{disabled:'',title:t('cas_unavailable')}: {})},glyph));
  }
  updateKind({kind:c.kind});
@@ -513,10 +547,33 @@ function inspector(){
  return out;
 }
 
-function conditionLabel(s){if(s==='real roots; rational factorization checked in Rust; linear/quadratic factors only; not a formal proof')return t('polynomial_roots_checked');if(s==='factorization over rationals; coefficient identity checked in Rust')return t('factor_checked');if(s==='real roots; symbolic solver, not a formal proof')return t('real_roots');if(s==='antiderivative; add arbitrary constant C')return t('antiderivative');return s.replace(/: (Unspecified|Real|Nonnegative|Positive|Complex|unspecified|real|nonnegative|positive|complex)(, nonzero)?$/,(_,d,n)=>': '+t(d.toLowerCase())+(n?', '+t('nonzero'):''))}
+function conditionLabel(s){if(s==='distinct real roots counted by exact Sturm variations')return t('sturm_count');if(s.includes(': ∈ '))return s.replace(': ∈ ',' ∈ ').replace(/, nonzero$/,', '+t('nonzero'));if(s==='real roots; rational factorization checked in Rust; linear/quadratic factors only; not a formal proof')return t('polynomial_roots_checked');if(s==='factorization over rationals; coefficient identity checked in Rust')return t('factor_checked');if(s==='real roots; symbolic solver, not a formal proof')return t('real_roots');if(s==='antiderivative; add arbitrary constant C')return t('antiderivative');return s.replace(/: (Unspecified|Real|Nonnegative|Positive|Nonpositive|Negative|Complex|unspecified|real|nonnegative|positive|nonpositive|negative|complex)(, nonzero)?$/,(_,d,n)=>': '+t(d.toLowerCase())+(n?', '+t('nonzero'):''))}
 function commandLabel(c){const key=c.method?.replace('math.','');return `${t(c.operation||({define:'source',define_latex:'source',assume:'assumptions',branch_research:'research_approve_branch',select:'objects',checkout:'branch',rename:'name'}[key]||key))}${c.name?` · ${c.name}`:''}${c.symbol?` · ${c.symbol}`:''}`}
 function panel(name){if(name==='surface')return surfacePanel();const body=name==='objects'?objects():name==='notebook'?notebook():inspector();return el('section',{class:'panel'},header(name),body,footer(),el('div',{class:'dock-preview'}))}
 function surfaceSelect(id){return action(async()=>{surface=await invoke('surface_command',{command:{kind:'select',id:Number(id)}});})}
+function surfaceParameterActions(cell,generation,revision){
+ return {
+  preview:values=>api.core.invoke('surface_command',{command:{kind:'parameters',cell,values},generation,revision}),
+  apply:values=>action(async()=>{
+   const result=await api.core.invoke('edit',{generation,request:{expected_revision:revision,actor:'human',
+    command:{method:'math.substitute',id:cell,values}}});
+   accept(result);
+  }),
+  report:e=>status(e.code||'error',e.detail||''),
+ };
+}
+async function syncSurfaceForDocument(generation){
+ try{
+  const state=await invoke('surface_state');
+  if(current?.generation===generation && state.generation===generation && !surface){
+   surface=state;
+   if(!busy)render();
+  }
+ }catch(e){status(e.code||'error')}
+}
+function surfaceControlStamp(s){
+ return JSON.stringify([s?.generation,s?.revision,s?.cell,s?.comparisons,Object.keys(s?.parameters??{})]);
+}
 function surfacePanel(){
  document.body.classList.add('surface-body');
  const choose=el('select',{'aria-label':t('surface_cell'),onchange:e=>surfaceSelect(e.target.value)},...current.cells.map(c=>el('option',{value:c.id,text:c.name})));choose.value=String(surface?.cell||'');
@@ -533,13 +590,19 @@ function surfacePanel(){
  if(!current.cells.some(c=>c.id!==surface?.cell))choices.append(el('span',{class:'small',text:t('surface_compare_empty')}));
  choices.append(button('surface_compare_clear','clean',()=>action(async()=>{surface=await invoke('surface_command',{command:{kind:'compare',ids:[]}})})));
  compare.append(choices);
- const preset=button('surface_example','add',()=>action(async()=>{let i=1;while(current.cells.some(c=>c.name==='surface'+i))i++;await mutate({method:'math.define_latex',id:null,name:'surface'+i,source:'\\sin(x)\\cos(y)'});surface=await invoke('surface_command',{command:{kind:'select',id:current.selected}});}));
+ const preset=button('surface_example','add',()=>action(async()=>{let i=1;while(current.cells.some(c=>c.name==='surface'+i))i++;await mutate({method:'math.define_latex',id:null,name:'surface'+i,source:'\\sin(a\\cdot x)\\cos(y)'});surface=await invoke('surface_command',{command:{kind:'select',id:current.selected}});}));
  const range=(axis,index)=>el('input',{type:'number',step:'any',value:surface?.[axis+'_range']?.[index]??(index?5:-5),'aria-label':t('surface_'+axis+'_'+(index?'max':'min')),'data-focus':'range-'+axis+'-'+index});
  const xmin=range('x',0),xmax=range('x',1),ymin=range('y',0),ymax=range('y',1);
  const applyRange=()=>action(async()=>{if([xmin,xmax,ymin,ymax].some(n=>!n.value||!n.validity.valid))throw {code:'surface_range'};surface=await invoke('surface_command',{command:{kind:'range',x:[Number(xmin.value),Number(xmax.value)],y:[Number(ymin.value),Number(ymax.value)]}})});
  const row=(axis,min,max)=>el('div',{class:'surface-row'},el('span',{class:'surface-range-axis',text:axis+' ∈'}),min,el('span',{text:'…'}),max,button('apply','check',applyRange));
- const controls=el('div',{class:'surface-controls'},el('div',{class:'surface-row'},choose,preset,compare,button('surface_wire','plot',()=>action(async()=>{surface=await invoke('surface_command',{command:{kind:'wire',enabled:!surface?.wire}})}),{'aria-pressed':surface?.wire||false}),button('surface_reset','reset',()=>action(async()=>{surface=await invoke('surface_command',{command:{kind:'reset'}})})),button('surface_help','info',()=>{})),row('x',xmin,xmax),row('y',ymin,ymax));
- const selected=current.cells.find(c=>c.id===surface?.cell);const formula=el('div',{class:'surface-formula'});if(selected){const m=el('div',{class:'surface-math'});m.innerHTML=selected.resolved_mathml||selected.mathml;if(selected.kind!=='equation')formula.append(el('span',{class:'surface-z',text:'z ='}));formula.append(m);}else formula.textContent=t('surface_empty');
+ const selected=current.cells.find(c=>c.id===surface?.cell);
+ const parameterKey=sectionKey('surface-parameters');
+ const parameterControls=surface?.generation===current.generation && surface?.revision===current.revision && selected
+   ? parameterMenu({view:surface,cell:selected,open:expandedSections.has(parameterKey),
+       toggle:open=>open?expandedSections.add(parameterKey):expandedSections.delete(parameterKey),
+       ...surfaceParameterActions(selected.id,current.generation,current.revision)}) : null;
+ const controls=el('div',{class:'surface-controls'},el('div',{class:'surface-row'},choose,preset,compare,parameterControls,button('surface_wire','plot',()=>action(async()=>{surface=await invoke('surface_command',{command:{kind:'wire',enabled:!surface?.wire}})}),{'aria-pressed':surface?.wire||false}),button('surface_reset','reset',()=>action(async()=>{surface=await invoke('surface_command',{command:{kind:'reset'}})})),button('surface_help','info',()=>{})),row('x',xmin,xmax),row('y',ymin,ymax));
+ const formula=el('div',{class:'surface-formula'});if(selected){const m=el('div',{class:'surface-math'});m.innerHTML=selected.resolved_mathml||selected.mathml;if(selected.kind!=='equation')formula.append(el('span',{class:'surface-z',text:'z ='}));formula.append(m);}else formula.textContent=t('surface_empty');
  const stage=el('div',{class:'surface-stage',tabindex:0,'aria-label':t('surface_help')});
  let drag=null,pending=false,queued=null;const send=async(command)=>{queued=command;if(pending)return;pending=true;try{while(queued){const next=queued;queued=null;surface=await invoke('surface_command',{command:next});}}catch(e){queued=null;status(e.code||'error')}finally{pending=false}};
  stage.onpointerdown=e=>{if(e.button!==0||!surface)return;stage.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,orbit:[...surface.orbit]};};
@@ -552,8 +615,9 @@ function surfacePanel(){
 }
 function updateSurface(scope=root){
  const n=scope.querySelector('.surface-status');if(!n||!surface)return;
+ updateParameterInputs(scope,surface.parameters);
  n.dataset.error=String(!['ready','working'].includes(statusKey));n.title=detail;
- n.textContent=!['ready','working'].includes(statusKey)?t(statusKey):surface.status==='ready'?`${surface.comparisons?.length?`${surface.layers.filter(l=>l.status==='ready').length}/${surface.layers.length} ${t('surface_count')} · `:''}${surface.samples} · float64 · r${surface.revision}`:t(surface.status);
+ n.textContent=!['ready','working'].includes(statusKey)?t(statusKey):surface.sampling?t('working'):surface.status==='ready'?`${surface.comparisons?.length?`${surface.layers.filter(l=>l.status==='ready').length}/${surface.layers.length} ${t('surface_count')} · `:''}${surface.samples} · float64 · r${surface.revision}`:t(surface.status);
  const overlay=scope.querySelector('.surface-overlay');if(overlay){overlay.replaceChildren();if(surface.status!=='ready')overlay.append(el('span',{class:'surface-message',text:t(surface.status)}));if(surface.heights)overlay.append(el('span',{class:'surface-heights',text:`z ∈ [${surface.heights.map(v=>Number(v.toPrecision(5))).join(', ')}]`}),el('span',{class:'surface-legend',text:`x · y · z  /  ${t('approximate')}${surface.omitted?' · '+surface.omitted+' '+t('surface_omitted'):''}`}));}
  if(overlay&&surface.comparisons?.length){const list=el('div',{class:'surface-layer-list','aria-label':t('surface_compare'),onpointerdown:e=>e.stopPropagation(),onwheel:e=>e.stopPropagation()});for(const layer of surface.layers||[]){
   const swatch=el('span',{class:'surface-layer-swatch'});swatch.style.backgroundColor=`rgb(${layer.color.join(',')})`;
@@ -580,5 +644,5 @@ root.addEventListener('click',e=>{if(view==='comparison')return;const reference=
 root.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&e.target.matches?.('[data-reference]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});
 document.addEventListener('keydown',e=>{if(view==='comparison')return;if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&e.key.toLowerCase()==='n'){e.preventDefault();action(()=>fileAction('new_document'))} if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='o'){e.preventDefault();action(()=>fileAction('open_document'))} if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'){e.preventDefault();action(()=>fileAction(e.shiftKey?'save_as':'save'))}if((e.metaKey||e.ctrlKey)&&e.key==='z'&&!e.target.closest('input,textarea')){e.preventDefault();action(()=>mutate({method:e.shiftKey?'math.redo':'math.undo'}))}if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){const c=current.cells.find(c=>c.id===Number(e.target.closest('[data-cell]')?.dataset.cell));if(c){e.preventDefault();action(async()=>{await commit(c);await mutate({method:'math.transform',id:c.id,operation:'compute',variable:'x',bindings:{}})})}}});
 async function start(){if(!api){try{current=await(await fetch('./preview.json')).json();layout={revision:0,locale,floating:[],floating_groups:[],root:{kind:'split',first:{kind:'tabs',panels:['objects'],active:'objects'},second:{kind:'split',first:{kind:'tabs',panels:['notebook'],active:'notebook'},second:{kind:'tabs',panels:['inspector'],active:'inspector'}}}};render()}catch{root.textContent=t('preview')}return}
- try{await api.event.listen('symbio://file-busy',e=>{root.inert=e.payload});if(view==='surface'){document.body.classList.add('surface-body');surface=await invoke('surface_state');await api.event.listen('symbio://surface-axes',e=>{surfaceAxes=e.payload;renderSurfaceAxes(root.querySelector('.surface-stage'),surfaceAxes,surface)});await api.event.listen('symbio://surface',e=>{if(current&&e.payload.generation!==current.generation)return;const previous=JSON.stringify([surface?.cell,surface?.comparisons]);surface=e.payload;if(previous!==JSON.stringify([surface.cell,surface.comparisons])&&!busy)render();else updateSurface()})}await api.event.listen('symbio://prepare-save',()=>{if(pendingDrafts()&&!busy)action(flushDrafts)});await api.event.listen('symbio://changed',e=>accept(e.payload));await api.event.listen('symbio://layout',e=>applyLayout(e.payload));await api.event.listen('symbio://close-blocked',()=>status('unsaved_changes'));await api.event.listen('symbio://panel-error',e=>status(e.payload));await api.event.listen('symbio://dock-preview',e=>document.body.dataset.drop=e.payload?.target===view?e.payload.zone:'');bindDock();if(!view.startsWith('split')){current=await invoke('snapshot');casRuntime=await invoke('cas_state');}await api.event.listen('symbio://cas',e=>{casRuntime=e.payload;casPathDraft=null;if(!busy)render()});applyLayout(await invoke('workspace_state'));render();refreshInspection();}catch(e){root.textContent=t(e.code||'error')};}
+ try{await api.event.listen('symbio://file-busy',e=>{root.inert=e.payload});if(view==='surface'){document.body.classList.add('surface-body');surface=await invoke('surface_state');await api.event.listen('symbio://surface-axes',e=>{surfaceAxes=e.payload;renderSurfaceAxes(root.querySelector('.surface-stage'),surfaceAxes,surface)});await api.event.listen('symbio://surface',e=>{if(current&&e.payload.generation!==current.generation)return;const previous=surfaceControlStamp(surface);surface=e.payload;if(previous!==surfaceControlStamp(surface)&&!busy)render();else updateSurface()})}await api.event.listen('symbio://prepare-save',()=>{if(pendingDrafts()&&!busy)action(flushDrafts)});await api.event.listen('symbio://changed',e=>accept(e.payload));await api.event.listen('symbio://layout',e=>applyLayout(e.payload));await api.event.listen('symbio://close-blocked',()=>status('unsaved_changes'));await api.event.listen('symbio://panel-error',e=>status(e.payload));await api.event.listen('symbio://dock-preview',e=>document.body.dataset.drop=e.payload?.target===view?e.payload.zone:'');bindDock();if(!view.startsWith('split')){current=await invoke('snapshot');casRuntime=await invoke('cas_state');}await api.event.listen('symbio://cas',e=>{casRuntime=e.payload;casPathDraft=null;if(!busy)render()});applyLayout(await invoke('workspace_state'));render();refreshInspection();}catch(e){root.textContent=t(e.code||'error')};}
 start();

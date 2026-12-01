@@ -250,6 +250,8 @@ fn condition(text: &str) -> String {
         "Real" | "real" => "real",
         "Nonnegative" | "nonnegative" => "nonnegative",
         "Positive" | "positive" => "positive",
+        "Negative" | "negative" => "negative",
+        "Nonpositive" | "nonpositive" => "nonpositive",
         "Complex" | "complex" => "complex",
         _ => return text.into(),
     };

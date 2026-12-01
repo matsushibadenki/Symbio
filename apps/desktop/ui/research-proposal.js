@@ -4,13 +4,14 @@ export function researchFormula(tool, args, result) {
     return { source: args.source, format: 'latex', mathml: result.preview.mathml, assumptions: {} };
   }
   const cell = result.cell;
-  if (tool !== 'math_calculate' || !cell?.definition_mathml || cell.calculation_error) return null;
+  if (!['math_calculate', 'math_intersections'].includes(tool) || !cell?.definition_mathml || cell.calculation_error) return null;
   if (!['expression', 'latex'].includes(cell.source_format)) return null;
   return {
     source: cell.source,
     format: cell.source_format,
     mathml: cell.definition_mathml,
     assumptions: args.assumptions ?? {},
+    ...(tool === 'math_intersections' ? { solveFor: 'x' } : {}),
   };
 }
 
@@ -36,6 +37,7 @@ export function researchEdit(proposal, baseline, current, branch) {
     source: proposal.source,
     source_format: proposal.format,
     assumptions: proposal.assumptions,
+    ...(proposal.solveFor ? { solve_for: proposal.solveFor } : {}),
   } : {
     method: proposal.format === 'latex' ? 'math.define_latex' : 'math.define',
     id: null,
@@ -46,7 +48,7 @@ export function researchEdit(proposal, baseline, current, branch) {
     generation: baseline.generation,
     request: {
       expected_revision: baseline.revision,
-      actor: 'ai',
+      actor: proposal.edited ? 'human' : 'ai',
       command,
     },
   };

@@ -3,10 +3,8 @@ use crate::algebra::Assumptions;
 use crate::{
     Error, Result, algebra,
     graph::{Graph, Id, Node, Rational},
-    model::Domain,
     parser, structured,
 };
-use num_traits::{Signed, Zero};
 use std::collections::BTreeMap;
 
 pub fn literal(source: &str) -> Result<Rational> {
@@ -92,10 +90,7 @@ pub fn apply(
                     "dimensioned substitution requires quantity values".into(),
                 ));
             }
-            if (a.nonzero && value.is_zero())
-                || (a.domain == Domain::Positive && !value.is_positive())
-                || (a.domain == Domain::Nonnegative && value.is_negative())
-            {
+            if !a.accepts_exact(|bound| value.cmp(bound)) {
                 return Err(Error::Domain("substitution violates assumption".into()));
             }
         }

@@ -52,3 +52,13 @@ test('branch approval submits one command carrying the reviewed assumptions', ()
     assumptions,
   });
 });
+
+test('only intersection branch approval carries the solve recipe', () => {
+  const current = { generation: 1, revision: 0, active: 'main', cells: [] };
+  const source = 'x^2=-x';
+  const candidate = researchFormula('math_intersections', { source, assumptions: { x: { domain: 'negative' } } }, {
+    ok: true, cell: { source, source_format: 'latex', definition_mathml: '<math/>' },
+  });
+  assert.equal(researchEdit(candidate, current, current, 'research-1').request.command.solve_for, 'x');
+  assert.equal(researchEdit(candidate, current, current, null).request.command.solve_for, undefined);
+});

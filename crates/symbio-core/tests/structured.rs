@@ -331,3 +331,22 @@ fn switching_formats_preserves_scalar_semantics() {
         .is_err()
     );
 }
+
+#[test]
+fn a_top_level_equation_round_trips_through_both_input_modes() {
+    let mut g = Graph::default();
+    let source = "x^3-3*x+1=0";
+    let tex = latex::convert(source, SourceFormat::Expression, SourceFormat::Latex).unwrap();
+    let plain = latex::convert(&tex, SourceFormat::Latex, SourceFormat::Expression).unwrap();
+    let id = parser::parse(&mut g, source).unwrap();
+    assert_eq!(SourceFormat::Latex.parse(&mut g, &tex).unwrap(), id);
+    assert_eq!(parser::parse(&mut g, &plain).unwrap(), id);
+    for (tex, expected) in [("(0.25)^2", 0.0625), ("(-2)^2", 4.0), ("1/0.25", 4.0)] {
+        let text = latex::convert(tex, SourceFormat::Latex, SourceFormat::Expression).unwrap();
+        let id = parser::parse(&mut g, &text).unwrap();
+        assert_eq!(g.numeric(id, &BTreeMap::new()).unwrap(), expected);
+    }
+    for invalid in ["x=", "=1", "x=1=2", "sin(x=1)"] {
+        assert!(parser::parse(&mut g, invalid).is_err());
+    }
+}

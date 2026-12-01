@@ -14,7 +14,7 @@ Saved calculation recipes include exact bindings. Expression, reference and assu
 
 ## Domains and model roles
 
-An unconfigured variable is **Unspecified**, with no implicit real or complex assumption. The UI lists unconfigured input parameters without silently adding assumptions. Under a real assumption `sqrt(x^2)` can become `abs(x)`; under a nonnegative assumption it can become `x`. General complex expressions retain branch-sensitive forms when no supported rule applies.
+An unconfigured variable is **Unspecified**, with no implicit real or complex assumption. The UI lists unconfigured input parameters without silently adding assumptions. Under a real assumption `sqrt(x^2)` can become `abs(x)`; under a nonnegative assumption it can become `x`, and under a nonpositive assumption it can become `−x`. General complex expressions retain branch-sensitive forms when no supported rule applies.
 
 Division by zero and `0^0` are domain errors. Numeric evaluation accepts finite values; there is no distinguished infinity object (`Infinity` is an ordinary identifier). Complex symbolic support is limited; analytic continuation, general branch cuts and complex numerical arithmetic are not certified.
 
@@ -34,4 +34,10 @@ The runtime uses exact rational arithmetic and a limited set of symbolic, matrix
 
 ## Optional high-degree real polynomial solve
 
-The external `solve_polynomial` operation supports explicit rational univariate equations up to degree 32 only when their factorization has no factor above degree two. Rust independently checks the factor-product coefficient identity and uses its existing exact linear/quadratic solver on every factor. It rejects unsupported residual factors instead of returning a partial solution set. Sign/nonzero filtering of irrational roots remains unsupported. This extends the optional CAS path; the offline quadratic solve contract remains unchanged. See [CAS contract](cas.md).
+The native `count_real_roots` operation counts distinct real solutions of a univariate equation using a rational Sturm chain. At a finite endpoint it evaluates the signs immediately to the left or right according to the bracket. This includes repeated roots at closed endpoints exactly once. A nonzero restriction removes zero when applicable. An identity on a closed singleton contributes one root if the point is admissible. Identities with infinitely many solutions and complex-domain requests return an unsupported-operation error. The output is an exact integer with Symbolic trust.
+
+Both sides use the polynomial extractor before cancellation of variable denominators. Limits include degree 32, 256 bits per expanded coefficient numerator or denominator, 8,192 expression visits and a 4,096-bit limit during polynomial division. A limit error discards the calculation.
+
+The external `solve_polynomial` operation supports explicit rational univariate equations up to degree 32 only when their factorization has no factor above degree two. Rust independently checks the factor-product coefficient identity and uses its existing exact linear/quadratic solver on every factor. It rejects unsupported residual factors instead of returning a partial solution set. Real intervals retain exact rational bounds and independent endpoint inclusion. A half-line has one finite bound. Its infinite end is always open. A closed singleton is valid. Reversed bounds and empty intervals are rejected. For a quadratic root, Rust compares its radical with a shifted rational at each endpoint, including when both bounds round to the same float64. Numeric sampling checks the exact value represented by each float64 against the interval.
+
+The offline and external-factor solvers both filter quadratic roots under strict and inclusive sign assumptions and nonzero restrictions using exact rational comparisons, including for irrational roots. See [CAS contract](cas.md).

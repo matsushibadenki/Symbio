@@ -874,31 +874,77 @@ pub fn solve(g: &mut Graph, id: Id, var: &str, a: &Assumptions) -> Result<Id> {
         .map(|(n, _)| *n)
         .max()
         .unwrap_or(0);
-    let mut values = match degree {
+    let assumption = a.get(var);
+    let values = match degree {
+        0 if coefficient(0).is_zero()
+            && let Some(crate::Assumption {
+                domain: Domain::Interval(i),
+                nonzero,
+                ..
+            }) = assumption
+            && let Some(point) = i.singleton() =>
+        {
+            if *nonzero && point.is_zero() {
+                Vec::new()
+            } else {
+                vec![g.rat(point.clone())?]
+            }
+        }
         0 if coefficient(0).is_zero() => {
             return Err(Error::Unsupported(
                 "identity: infinitely many solutions; finite root list unavailable".into(),
             ));
         }
         0 => Vec::new(),
-        1 => vec![g.rat(-coefficient(0) / coefficient(1))?],
+        1 => {
+            let root = -coefficient(0) / coefficient(1);
+            if assumption.is_none_or(|a| a.accepts_exact(|bound| root.cmp(bound))) {
+                vec![g.rat(root)?]
+            } else {
+                vec![]
+            }
+        }
         2 => {
             let (aa, b, c) = (coefficient(2), coefficient(1), coefficient(0));
             let d = &b * &b - Rational::from_integer(4.into()) * &aa * c;
             if d.is_negative() {
                 Vec::new()
             } else {
-                let d = g.rat(d)?;
-                let radical = g.intern(Node::Call("sqrt".into(), d))?;
+                let denominator = Rational::from_integer(2.into()) * aa;
+                let discriminant = g.rat(d.clone())?;
+                let radical = g.intern(Node::Call("sqrt".into(), discriminant))?;
                 let radical = algebra::simplify(g, radical, a)?;
-                let b = g.rat(-b)?;
-                let denom = g.rat(Rational::from_integer(2.into()) * aa)?;
+                let minus_b = g.rat(-&b)?;
+                let denom = g.rat(denominator.clone())?;
                 let mut out = Vec::new();
-                for sign in [false, true] {
-                    let top = g.intern(if sign {
-                        Node::Add(b, radical)
+                for plus in [false, true] {
+                    // Compare ±sqrt(d) with b + 2a·bound before dividing by 2a.
+                    let compare = |bound: &Rational| {
+                        let threshold = &b + &denominator * bound;
+                        let order = if plus {
+                            if threshold.is_negative() {
+                                std::cmp::Ordering::Greater
+                            } else {
+                                d.cmp(&(&threshold * &threshold))
+                            }
+                        } else if threshold.is_positive() {
+                            std::cmp::Ordering::Less
+                        } else {
+                            (&threshold * &threshold).cmp(&d)
+                        };
+                        if denominator.is_negative() {
+                            order.reverse()
+                        } else {
+                            order
+                        }
+                    };
+                    if assumption.is_some_and(|a| !a.accepts_exact(compare)) {
+                        continue;
+                    }
+                    let top = g.intern(if plus {
+                        Node::Add(minus_b, radical)
                     } else {
-                        Node::Sub(b, radical)
+                        Node::Sub(minus_b, radical)
                     })?;
                     let root = g.intern(Node::Div(top, denom))?;
                     let root = algebra::simplify(g, root, a)?;
@@ -911,23 +957,6 @@ pub fn solve(g: &mut Graph, id: Id, var: &str, a: &Assumptions) -> Result<Id> {
         }
         _ => return Err(Error::Unsupported("solve: degree at most two".into())),
     };
-    if let Some(a) = a.get(var)
-        && (a.nonzero || matches!(a.domain, Domain::Positive | Domain::Nonnegative))
-    {
-        let mut retained = Vec::new();
-        for root in values {
-            let v = g.value(root).ok_or_else(|| {
-                Error::Unsupported("non-rational root filtering under sign assumptions".into())
-            })?;
-            if !(a.nonzero && v.is_zero()
-                || a.domain == Domain::Positive && !v.is_positive()
-                || a.domain == Domain::Nonnegative && v.is_negative())
-            {
-                retained.push(root);
-            }
-        }
-        values = retained;
-    }
     g.intern(Node::Solutions {
         variable: var.into(),
         values,

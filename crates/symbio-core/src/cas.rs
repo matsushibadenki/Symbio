@@ -513,16 +513,24 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        assert!(matches!(
-            solve_factors(
-                &mut g,
-                "x",
-                &p,
-                response("1", vec![f(&["-2", "0", "1"], 1)]),
-                &assumptions
-            ),
-            Err(Error::Unsupported(_))
-        ));
+        let (roots, _) = solve_factors(
+            &mut g,
+            "x",
+            &p,
+            response("1", vec![f(&["-2", "0", "1"], 1)]),
+            &assumptions,
+        )
+        .unwrap();
+        let Node::Solutions { values, .. } = &g.nodes[roots] else {
+            panic!("expected solutions");
+        };
+        assert_eq!(values.len(), 1);
+        let positive = values[0];
+        let expected = parser::parse(&mut g, "sqrt(8)/2").unwrap();
+        assert_eq!(
+            positive,
+            algebra::simplify(&mut g, expected, &assumptions).unwrap()
+        );
     }
     #[test]
     fn solver_handles_no_real_roots_constants_and_sign_assumptions() {

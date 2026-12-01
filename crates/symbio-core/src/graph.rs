@@ -1013,8 +1013,7 @@ impl Graph {
         false
     }
 
-    pub fn numeric(&self, id: Id, vars: &BTreeMap<String, f64>) -> Result<f64> {
-        let mut values: HashMap<Id, f64> = HashMap::new();
+    fn numeric_order(&self, id: Id) -> BTreeSet<Id> {
         let mut reachable = BTreeSet::new();
         let mut pending = vec![id];
         while let Some(i) = pending.pop() {
@@ -1022,58 +1021,107 @@ impl Graph {
                 pending.extend(self.nodes[i].children());
             }
         }
-        for i in reachable {
-            let v = match &self.nodes[i] {
-                Node::Approximate { decimal, .. } => {
-                    decimal.parse::<f64>().map_err(|_| Error::Limit)?
-                }
-                Node::Number(s) => rational(s)?.to_f64().ok_or(Error::Limit)?,
-                Node::Constant(s) => {
-                    if s == "pi" {
-                        std::f64::consts::PI
-                    } else {
-                        std::f64::consts::E
-                    }
-                }
-                Node::Symbol(s) => *vars
-                    .get(s)
-                    .ok_or_else(|| Error::Domain(format!("missing {s}")))?,
-                Node::Add(a, b) => values[a] + values[b],
-                Node::Sub(a, b) => values[a] - values[b],
-                Node::Mul(a, b) => values[a] * values[b],
-                Node::Div(a, b) => values[a] / values[b],
-                Node::Pow(a, b) => {
-                    if values[a] == 0. && values[b] <= 0. {
-                        return Err(Error::Domain("undefined power".into()));
-                    }
-                    values[a].powf(values[b])
-                }
-                Node::Call(f, a) => match f.as_str() {
-                    "sin" => values[a].sin(),
-                    "cos" => values[a].cos(),
-                    "exp" => values[a].exp(),
-                    "log" => values[a].ln(),
-                    "sqrt" => values[a].sqrt(),
-                    "abs" => values[a].abs(),
-                    "floor" => values[a].floor(),
-                    "ceil" => values[a].ceil(),
-                    _ => return Err(Error::Unsupported(f.clone())),
-                },
-                _ => {
-                    return Err(Error::Unsupported(
-                        "reduce structured expression before numeric evaluation".into(),
-                    ));
-                }
-            };
-            if !v.is_finite() {
-                return Err(Error::Domain("non-finite result".into()));
-            }
-            values.insert(i, v);
+        reachable
+    }
+
+    pub fn numeric(&self, id: Id, vars: &BTreeMap<String, f64>) -> Result<f64> {
+        let mut values = HashMap::new();
+        for i in self.numeric_order(id) {
+            let value = self.nodes[i].scalar_value(vars, |child| values[&child])?;
+            values.insert(i, value);
         }
-        values
-            .get(&id)
-            .copied()
-            .ok_or_else(|| Error::Invalid("root".into()))
+        Ok(values[&id])
+    }
+
+    /// Prepare the reachable scalar operations once for repeated grid evaluations.
+    pub fn numeric_sampler(&self, root: Id) -> Result<NumericSampler<'_>> {
+        if root >= self.nodes.len() {
+            return Err(Error::Invalid("root".into()));
+        }
+        let mut sampler = NumericSampler {
+            root,
+            operations: Vec::new(),
+            values: vec![0.; root + 1],
+        };
+        let bindings = BTreeMap::new();
+        for id in self.numeric_order(root) {
+            let node = &self.nodes[id];
+            if matches!(
+                node,
+                Node::Number(_) | Node::Constant(_) | Node::Approximate { .. }
+            ) {
+                sampler.values[id] = node.scalar_value(&bindings, |_| unreachable!())?;
+            } else {
+                sampler.operations.push((id, node));
+            }
+        }
+        Ok(sampler)
+    }
+}
+
+pub struct NumericSampler<'a> {
+    root: Id,
+    operations: Vec<(Id, &'a Node)>,
+    values: Vec<f64>,
+}
+
+impl NumericSampler<'_> {
+    pub fn evaluate(&mut self, vars: &BTreeMap<String, f64>) -> Result<f64> {
+        for &(id, node) in &self.operations {
+            self.values[id] = node.scalar_value(vars, |child| self.values[child])?;
+        }
+        Ok(self.values[self.root])
+    }
+}
+
+impl Node {
+    fn scalar_value(&self, vars: &BTreeMap<String, f64>, at: impl Fn(Id) -> f64) -> Result<f64> {
+        let v = match self {
+            Node::Approximate { decimal, .. } => {
+                decimal.parse::<f64>().map_err(|_| Error::Limit)?
+            }
+            Node::Number(s) => rational(s)?.to_f64().ok_or(Error::Limit)?,
+            Node::Constant(s) => {
+                if s == "pi" {
+                    std::f64::consts::PI
+                } else {
+                    std::f64::consts::E
+                }
+            }
+            Node::Symbol(s) => *vars
+                .get(s)
+                .ok_or_else(|| Error::Domain(format!("missing {s}")))?,
+            Node::Add(a, b) => at(*a) + at(*b),
+            Node::Sub(a, b) => at(*a) - at(*b),
+            Node::Mul(a, b) => at(*a) * at(*b),
+            Node::Div(a, b) => at(*a) / at(*b),
+            Node::Pow(a, b) => {
+                if at(*a) == 0. && at(*b) <= 0. {
+                    return Err(Error::Domain("undefined power".into()));
+                }
+                at(*a).powf(at(*b))
+            }
+            Node::Call(f, a) => match f.as_str() {
+                "sin" => at(*a).sin(),
+                "cos" => at(*a).cos(),
+                "exp" => at(*a).exp(),
+                "log" => at(*a).ln(),
+                "sqrt" => at(*a).sqrt(),
+                "abs" => at(*a).abs(),
+                "floor" => at(*a).floor(),
+                "ceil" => at(*a).ceil(),
+                _ => return Err(Error::Unsupported(f.clone())),
+            },
+            _ => {
+                return Err(Error::Unsupported(
+                    "reduce structured expression before numeric evaluation".into(),
+                ));
+            }
+        };
+        if !v.is_finite() {
+            return Err(Error::Domain("non-finite result".into()));
+        }
+        Ok(v)
     }
 }
 

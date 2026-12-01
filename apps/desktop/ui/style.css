@@ -378,10 +378,10 @@ html:has(.surface-body),body.surface-body,.surface-body #app,.surface-panel{back
 .research-dialog{width:min(720px,calc(100% - 24px));max-height:calc(100% - 24px);overflow:auto}
 .research-form,.research-settings{display:grid;gap:10px}
 .research-settings{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
-.research-settings label{min-width:0}
+.research-settings label{display:grid;align-content:end;gap:4px;min-width:0}
 .research-settings input,.research-settings select{width:100%}
 .research-settings label[hidden]{display:none}
-.research-form textarea{width:100%;min-height:92px;resize:vertical}
+.research-form textarea{width:100%;height:6em;min-height:72px;resize:vertical}
 .research-actions{display:flex;justify-content:flex-end;gap:6px}
 .research-answer,.research-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere}
 
@@ -433,3 +433,26 @@ html:has(.surface-body),body.surface-body,.surface-body #app,.surface-panel{back
 .research-context fieldset label{display:inline-flex;align-items:center;gap:var(--space-xs);overflow-wrap:anywhere}
 .research-context-preview{padding:var(--space-sm);max-height:220px;overflow:auto;background:var(--color-panel)}
 .research-dialog [hidden]{display:none}
+
+.surface-parameters .surface-parameter {
+  display: grid;
+  grid-template-columns: minmax(2ch, 1fr) minmax(64px, 3fr) 5ch;
+  align-items: center;
+}
+.surface-parameter span {overflow: hidden; text-overflow: ellipsis}
+.surface-parameter input[type=range] {width: 100%; max-width: none; padding: 0; margin: 0}
+.surface-parameter output {text-align: end; font-variant-numeric: tabular-nums}
+.intersection-point {display: flex; align-items: center; gap: .25em; font-family: var(--font-math)}
+
+.intersection-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  align-items: end;
+  gap: var(--space-xs);
+  margin-block: .5rem .75rem;
+}
+.intersection-controls label { display: grid; gap: .25rem; font-size: .85em; }
+.intersection-controls input, .intersection-controls select { min-width: 0; width: 100%; }
+
+.intersection-controls label[hidden], .assumption input[hidden] { display: none; }
+.assumption > input { min-width: 0; max-width: 100%; }

@@ -186,6 +186,7 @@ pub fn validate_plan(plan: &Calculation) -> Result<()> {
             "expand",
             "factor",
             "solve_polynomial",
+            "count_real_roots",
             "evaluate",
             "substitute",
             "solve",
@@ -259,6 +260,16 @@ pub fn assumption_users(p: &Project, symbol: &str) -> BTreeSet<u64> {
         .cells
         .iter()
         .filter(|cell| {
+            // A constant equation can still depend on the solver variable's domain.
+            if cell.calculation.as_ref().is_some_and(|plan| {
+                plan.variable == symbol
+                    && matches!(
+                        plan.operation.as_str(),
+                        "solve" | "solve_polynomial" | "count_real_roots"
+                    )
+            }) {
+                return true;
+            }
             let mut seen = BTreeSet::new();
             let mut todo = vec![cell.resolved_root.unwrap_or(cell.root)];
             while let Some(id) = todo.pop() {

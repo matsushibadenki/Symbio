@@ -54,7 +54,7 @@ pub fn parse(graph: &mut Graph, source: &str) -> Result<Id> {
                 i += 1
             }
             tokens.push(Token::Name(chars[start..i].iter().collect()));
-        } else if "+-*/^()".contains(c) {
+        } else if "+-*/^()=".contains(c) {
             tokens.push(Token::Op(c));
             i += 1
         } else {
@@ -70,7 +70,14 @@ pub fn parse(graph: &mut Graph, source: &str) -> Result<Id> {
         tokens,
         pos: 0,
     };
-    let root = p.expression(0, 0)?;
+    let left = p.expression(0, 0)?;
+    let root = if p.tokens[p.pos] == Token::Op('=') {
+        p.pos += 1;
+        let right = p.expression(0, 0)?;
+        p.graph.intern(Node::Equation(left, right))?
+    } else {
+        left
+    };
     if p.tokens[p.pos] != Token::End {
         return Err(Error::Parse(p.pos));
     }
