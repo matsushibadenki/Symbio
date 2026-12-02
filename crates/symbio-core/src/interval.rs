@@ -64,7 +64,7 @@ impl RationalInterval {
     }
 }
 
-fn endpoint(text: &str) -> Result<Rational> {
+pub(crate) fn endpoint(text: &str) -> Result<Rational> {
     let normalized = text.trim().replace('−', "-");
     let text = normalized.as_str();
     if text.len() > 256 {

@@ -17,6 +17,7 @@ pub enum Shape {
     Matrix(usize, usize),
     Relation,
     Solutions,
+    RootIntervals,
 }
 
 pub fn shape(g: &Graph, root: Id) -> Result<Shape> {
@@ -71,6 +72,7 @@ pub fn shape(g: &Graph, root: Id) -> Result<Shape> {
                 }
                 Shape::Relation
             }
+            Node::RootIntervals(..) => Shape::RootIntervals,
             Node::Solutions { .. } => {
                 scalar()?;
                 Shape::Solutions
@@ -315,6 +317,7 @@ pub fn rebuild(n: &Node, c: &[Id]) -> Node {
             upper: c[2],
             product: *product,
         },
+        Node::RootIntervals(..) => Node::RootIntervals(c.as_chunks::<2>().0.to_vec()),
         Node::Solutions { variable, .. } => Node::Solutions {
             variable: variable.clone(),
             values: c.to_vec(),
@@ -388,7 +391,7 @@ pub fn reduce(g: &mut Graph, id: Id, a: &Assumptions) -> Result<Id> {
             let y = algebra::simplify(g, y, a)?;
             g.intern(Node::Equation(x, y))
         }
-        Node::Solutions { .. } => Ok(id),
+        Node::Solutions { .. } | Node::RootIntervals(..) => Ok(id),
         Node::Derivative { body, variable } => {
             let body = algebra::simplify(g, body, a)?;
             algebra::differentiate(g, body, &variable, a)
@@ -1021,6 +1024,7 @@ pub fn kind(g: &Graph, id: Id) -> &'static str {
         _ => match shape(g, id) {
             Ok(Shape::Matrix(..)) => "matrix",
             Ok(Shape::Relation) => "equation",
+            Ok(Shape::RootIntervals) => "root_intervals",
             Ok(Shape::Solutions) => "solutions",
             _ => "scalar",
         },

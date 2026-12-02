@@ -96,6 +96,7 @@ fn assumptions_evidence_notes_and_source_notation_are_distinguished() {
     edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id: 1,
             operation: "compute".into(),
             variable: "x".into(),
@@ -180,6 +181,7 @@ fn evidence_only_changes_and_errors_are_not_hidden_by_equal_formulas() {
     edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id: 1,
             operation: "compute".into(),
             variable: "x".into(),

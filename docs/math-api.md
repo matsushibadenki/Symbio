@@ -44,7 +44,7 @@ cargo run --locked -p symbio-cli -- inspect /tmp/study.symbio
 | `math.rename` | `name` | Rename project |
 | `math.undo` / `math.redo` | none | Session-local history navigation; audit is retained |
 
-Transform operations: `compute` (alias of `simplify`), `simplify`, `differentiate`, `integrate`, `expand`, `evaluate`, `solve`, `count_real_roots`, `determinant`, `inverse`, `transpose`. `compute` evaluates integral/derivative/finite aggregate nodes and matrix arithmetic; equations remain relations until `solve`. `evaluate` requires bindings for free symbols and returns float64 approximations, including matrix entries. Bound integration/summation variables are not free symbols. Indefinite integrals require choosing an integration constant before numeric evaluation. Unsupported transforms return an error; they do not substitute guessed output.
+Transform operations: `compute` (alias of `simplify`), `simplify`, `differentiate`, `integrate`, `expand`, `evaluate`, `solve`, `count_real_roots`, `isolate_real_roots`, `determinant`, `inverse`, `transpose`. `compute` evaluates integral/derivative/finite aggregate nodes and matrix arithmetic; equations remain relations until `solve`. `evaluate` requires bindings for free symbols and returns float64 approximations, including matrix entries. Bound integration/summation variables are not free symbols. Indefinite integrals require choosing an integration constant before numeric evaluation. Unsupported transforms return an error; they do not substitute guessed output.
 
 ```json
 {"domain":"real","nonzero":true,"dimension":[1,2,-2]}
@@ -159,6 +159,8 @@ Reproduction reports additionally expose `recorded_environment`, `current_enviro
 `symbio-cli mcp` is a separate stateless JSON-RPC entry point. It exposes `math_calculate` and `math_preview_latex`, with schemas in [mcp-tools.json](mcp-tools.json). It does not accept the JSONL project-mutation envelope or touch desktop state. See [protocol and permissions](mcp.md).
 
 Use `count_real_roots` on a univariate rational polynomial equation for an exact integer count of distinct real solutions. The recipe honors the selected variable’s sign, interval and nonzero assumptions. It runs in Rust and replays after changes or reopening. For example, `x^3-3*x+1=0` has three real roots, two of them positive. See the [mathematical contract](mathematical-contract.md).
+
+Use `isolate_real_roots` to return one rational interval per distinct real root under the same assumptions. In the `root_intervals` SEG node, each ordered pair references two exact number nodes. Distinct endpoints denote an open interval. Equal endpoints denote a singleton. An empty list means no real roots in the selected domain. Set `"max_width": "1/1000"` on this transform to limit the width of every interval. Omission defaults to 1, including for earlier saved recipes. Positive integer, decimal and fraction strings up to 120 characters are accepted. Invalid widths fail the command atomically.
 
 `math.transform` also accepts `solve_polynomial`: an explicit univariate rational polynomial equation of total degree ≤32, with a configured local CAS. Rust checks the factorization identity, then solves all linear/quadratic factors exactly over the reals. Any higher-degree residual factor rejects the whole operation. Results remain Symbolic; default reproduction skips the recipe unless external CAS is allowed. See [solver limits](cas.md). This operation is not included in the stateless MCP tool allowlist.
 

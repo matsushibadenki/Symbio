@@ -47,6 +47,10 @@ pub enum Error {
     Parse(usize),
     #[error("unsupported operation: {0}")]
     Unsupported(String),
+    #[error("maximum root interval width must be a positive rational literal")]
+    InvalidRootWidth,
+    #[error("root isolation subdivision budget exceeded")]
+    RootIsolationLimit,
     #[error("domain error: {0}")]
     Domain(String),
     #[error("resource limit exceeded")]
@@ -73,6 +77,8 @@ impl Error {
             Self::DependencyCycle => "dependency_cycle",
             Self::Conflict => "revision_conflict",
             Self::Version => "unsupported_version",
+            Self::RootIsolationLimit => "root_isolation_limit",
+            Self::InvalidRootWidth => "invalid_root_width",
             Self::Invalid(_) => "invalid_project",
             Self::Parse(_) => "parse_error",
             Self::Unsupported(_) => "unsupported",
@@ -123,6 +129,8 @@ pub enum Command {
         id: u64,
         operation: String,
         variable: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_width: Option<String>,
         #[serde(default)]
         bindings: BTreeMap<String, f64>,
     },
@@ -239,10 +247,12 @@ impl AppCore {
                             id,
                             operation,
                             variable,
+                            max_width,
                             bindings,
                         } if id == cell.id && operation == output.operation => Some(Calculation {
                             operation,
                             variable,
+                            max_width,
                             bindings,
                             ..Default::default()
                         }),
@@ -612,8 +622,10 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
             id,
             operation,
             variable,
+            max_width,
             bindings,
         } => {
+            let root_width = root_count::requested_width(operation, max_width.as_deref())?;
             if !graph::valid_symbol(variable) {
                 return Err(Error::Invalid("variable".into()));
             }
@@ -659,6 +671,20 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                     )?;
                     conditions.push("distinct real roots counted by exact Sturm variations".into());
                     (Some(p.graph.number(count)?), None, Trust::Symbolic, "exact")
+                }
+                "isolate_real_roots" => {
+                    let intervals = root_count::isolate(
+                        &mut p.graph,
+                        root,
+                        variable,
+                        assumptions.get(variable).unwrap_or(&Assumption::default()),
+                        &root_width.unwrap_or_else(num_traits::One::one),
+                    )?;
+                    if let Some(width) = max_width {
+                        conditions.push(format!("root interval width ≤ {width}"));
+                    }
+                    conditions.push("one distinct real root per isolating interval".into());
+                    (Some(intervals), None, Trust::Symbolic, "exact")
                 }
                 "solve_polynomial" => {
                     let (r, version) = cas::solve(&mut p.graph, root, variable, &assumptions)?;
@@ -804,6 +830,7 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                 operation: operation.clone(),
                 variable: variable.clone(),
                 bindings: bindings.clone(),
+                max_width: max_width.clone(),
                 ..Default::default()
             });
             p.current_mut().selected = Some(*id);
@@ -941,6 +968,7 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                     &Command::Transform {
                         id,
                         operation: "solve".into(),
+                        max_width: None,
                         variable: variable.clone(),
                         bindings: BTreeMap::new(),
                     },

@@ -20,6 +20,7 @@ fn run(source: &str, operation: &str) -> (AppCore, Snapshot) {
             expected_revision: 1,
             actor: Actor::Human,
             command: Command::Transform {
+                max_width: None,
                 id: 1,
                 operation: operation.into(),
                 variable: "x".into(),
@@ -216,6 +217,7 @@ fn malformed_structures_and_shapes_fail_atomically() {
             expected_revision: 1,
             actor: Actor::Human,
             command: Command::Transform {
+                max_width: None,
                 id: 1,
                 operation: "inverse".into(),
                 variable: "x".into(),

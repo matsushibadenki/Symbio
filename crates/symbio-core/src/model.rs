@@ -116,6 +116,26 @@ pub struct Calculation {
     pub bindings: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exact_bindings: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<String>,
+}
+impl Calculation {
+    pub(crate) fn command(&self, id: u64) -> crate::Command {
+        if self.operation == "substitute" {
+            crate::Command::Substitute {
+                id,
+                values: self.exact_bindings.clone(),
+            }
+        } else {
+            crate::Command::Transform {
+                id,
+                operation: self.operation.clone(),
+                variable: self.variable.clone(),
+                bindings: self.bindings.clone(),
+                max_width: self.max_width.clone(),
+            }
+        }
+    }
 }
 impl Default for Calculation {
     fn default() -> Self {
@@ -124,6 +144,7 @@ impl Default for Calculation {
             variable: "x".into(),
             bindings: BTreeMap::new(),
             exact_bindings: BTreeMap::new(),
+            max_width: None,
         }
     }
 }
@@ -414,7 +435,7 @@ impl Project {
                 if let Some(o) = &c.output
                     && (o.root.is_some_and(|r| r >= self.graph.nodes.len())
                         || o.value.is_some_and(|v| !v.is_finite())
-                        || o.conditions.len() > 64
+                        || o.conditions.len() > 128
                         || o.conditions.iter().any(|s| s.len() > 256))
                 {
                     return Err(Error::Invalid("output".into()));

@@ -56,6 +56,7 @@ pub fn simplify(g: &mut Graph, root: Id, a: &Assumptions) -> Result<Id> {
                 | Node::Aggregate { .. }
                 | Node::Matrix { .. }
                 | Node::Equation(..)
+                | Node::RootIntervals(..)
                 | Node::Solutions { .. }
         ) {
             let result = crate::structured::reduce(g, id, a)?;
@@ -646,6 +647,7 @@ pub fn dimension(
         | Node::Integral { .. }
         | Node::Derivative { .. }
         | Node::Aggregate { .. }
+        | Node::RootIntervals(..)
         | Node::Solutions { .. } => {
             for child in g.nodes[id].children() {
                 d(child)?;

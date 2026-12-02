@@ -79,6 +79,7 @@ fn numeric_bits_conditions_and_engine_differences_are_reported() {
     edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id: 1,
             operation: "evaluate".into(),
             variable: "x".into(),
@@ -280,6 +281,7 @@ fn latex_integrals_matrices_and_numeric_equations_replay_from_source() {
     edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id: 2,
             operation: "determinant".into(),
             variable: "x".into(),
@@ -289,6 +291,7 @@ fn latex_integrals_matrices_and_numeric_equations_replay_from_source() {
     edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id: 3,
             operation: "evaluate".into(),
             variable: "x".into(),

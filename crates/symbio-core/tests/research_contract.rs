@@ -78,6 +78,7 @@ fn symbolic_evaluation_is_not_substitution_and_partial_equations_remain_equation
     edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id,
             operation: "compute".into(),
             variable: "x".into(),
@@ -337,6 +338,7 @@ fn explicit_model_numeric_evaluation_does_not_require_an_input_value_for_its_out
     let snapshot = edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id,
             operation: "evaluate".into(),
             variable: "x".into(),
@@ -474,6 +476,7 @@ fn root_counts_replay_on_interval_edits_even_for_constant_equations() {
     let mut c = core();
     let id = define(&mut c, "f", "(x-1)^4*x^2*(x+2)=0", false);
     let transform = |id| Command::Transform {
+        max_width: None,
         id,
         operation: "count_real_roots".into(),
         variable: "x".into(),
@@ -523,4 +526,273 @@ fn root_counts_replay_on_interval_edits_even_for_constant_equations() {
         rejected(&mut c, transform(singular)),
         Error::Unsupported(_)
     ));
+}
+
+#[test]
+fn isolating_intervals_are_exact_disjoint_and_replayable() {
+    let mut c = core();
+    let id = define(&mut c, "f", "x^3-3*x+1=0", false);
+    let run = |id| Command::Transform {
+        max_width: None,
+        id,
+        operation: "isolate_real_roots".into(),
+        variable: "x".into(),
+        bindings: BTreeMap::new(),
+    };
+    let assume = |domain, nonzero| Command::Assume {
+        symbol: "x".into(),
+        assumption: Assumption {
+            domain,
+            nonzero,
+            ..Default::default()
+        },
+    };
+    let expected = "(-2, -1) ∪ (0, 1) ∪ (1, 2)";
+    let result = edit(&mut c, run(id));
+    assert_eq!(result.cells[0].result_text.as_deref(), Some(expected));
+    assert!(
+        result.cells[0]
+            .result_mathml
+            .as_ref()
+            .unwrap()
+            .contains("<mo>∪</mo>")
+    );
+    assert_eq!(
+        result.cells[0].cell.output.as_ref().unwrap().precision,
+        "exact"
+    );
+
+    edit(&mut c, Command::Compact {});
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("roots.symbio");
+    ProjectStore::open(&path)
+        .unwrap()
+        .save(c.project())
+        .unwrap();
+    let mut c = AppCore::new(ProjectStore::read_snapshot(&path).unwrap()).unwrap();
+    assert_eq!(c.snapshot().cells[0].result_text.as_deref(), Some(expected));
+    assert_eq!(
+        edit(&mut c, Command::Recalculate { id: Some(id) }).cells[0]
+            .result_text
+            .as_deref(),
+        Some(expected)
+    );
+    edit(
+        &mut c,
+        assume(Domain::Interval("[-2,1]".parse().unwrap()), false),
+    );
+    let r = edit(
+        &mut c,
+        Command::Define {
+            id: Some(id),
+            name: "f".into(),
+            source: "(x+2)^4*x^2*(x-1)=0".into(),
+        },
+    );
+    assert_eq!(r.cells[0].result_text.as_deref(), Some("{-2} ∪ {0} ∪ {1}"));
+    for (interval, nonzero, result) in [
+        ("(-2,1]", true, "{1}"),
+        ("(-2,1)", false, "{0}"),
+        ("(-2,1)", true, "∅"),
+        ("[0,0]", true, "∅"),
+        ("[1,inf)", false, "{1}"),
+        ("[9,10]", false, "∅"),
+    ] {
+        assert_eq!(
+            edit(
+                &mut c,
+                assume(Domain::Interval(interval.parse().unwrap()), nonzero)
+            )
+            .cells[0]
+                .result_text
+                .as_deref(),
+            Some(result)
+        );
+    }
+    let same = define(&mut c, "same", "1=1", false);
+    assert!(matches!(rejected(&mut c, run(same)), Error::Unsupported(_)));
+    edit(
+        &mut c,
+        assume(Domain::Interval("[1/3,1/3]".parse().unwrap()), false),
+    );
+    assert_eq!(
+        edit(&mut c, run(same)).cells[1].result_text.as_deref(),
+        Some("{1/3}")
+    );
+    assert_eq!(
+        edit(
+            &mut c,
+            assume(Domain::Interval("[0,0]".parse().unwrap()), true)
+        )
+        .cells[1]
+            .result_text
+            .as_deref(),
+        Some("∅")
+    );
+    let no_identity = edit(&mut c, assume(Domain::Complex, false));
+    assert!(
+        no_identity
+            .cells
+            .iter()
+            .all(|c| c.cell.calculation_error.is_some() && c.cell.output.is_none())
+    );
+}
+
+#[test]
+fn isolation_separates_close_repeated_rational_roots_without_rounding() {
+    let mut c = core();
+    let id = define(&mut c, "close", "(10000*t-1)^2*(10000*t-2)=0", false);
+    edit(
+        &mut c,
+        Command::Transform {
+            max_width: None,
+            id,
+            operation: "isolate_real_roots".into(),
+            variable: "t".into(),
+            bindings: BTreeMap::new(),
+        },
+    );
+    let graph = &c.project().graph;
+    let Node::RootIntervals(pairs) = &graph.nodes[output(&c, id)] else {
+        panic!("expected isolating intervals")
+    };
+    assert_eq!(pairs.len(), 2);
+    for (pair, known) in pairs.iter().zip(["1/10000", "1/5000"]) {
+        let [lo, hi] = pair.map(|id| graph.value(id).unwrap());
+        let root = graph::rational(known).unwrap();
+        assert!(lo < root && root < hi || lo == root && root == hi);
+    }
+    assert!(graph.value(pairs[0][1]).unwrap() <= graph.value(pairs[1][0]).unwrap());
+}
+
+#[test]
+fn requested_width_survives_save_recalculation_and_reproduction() {
+    // A full assumption table must still leave room for the method and width in the evidence.
+    let mut project = Project::empty("Refined roots").unwrap();
+    for i in 0..63 {
+        project
+            .current_mut()
+            .assumptions
+            .insert(format!("a{i}"), Assumption::default());
+    }
+    project
+        .current_mut()
+        .assumptions
+        .insert("x".into(), Assumption::default());
+    let mut c = AppCore::new(project).unwrap();
+    let id = define(&mut c, "roots", "x*(x^2-2)^2=0", false);
+    let run = |width: &str| Command::Transform {
+        id,
+        variable: "x".into(),
+        operation: "isolate_real_roots".into(),
+        max_width: Some(width.into()),
+        bindings: BTreeMap::new(),
+    };
+    let coarse = edit(&mut c, run("1/10")).cells[0].result_text.clone();
+    let fine = edit(&mut c, run("0.001")).cells[0].result_text.clone();
+    assert_ne!(coarse, fine);
+    assert_eq!(edit(&mut c, run("1/1000")).cells[0].result_text, fine);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refined.symbio");
+    ProjectStore::open(&path)
+        .unwrap()
+        .save(c.project())
+        .unwrap();
+    let mut c = AppCore::new(ProjectStore::read_snapshot(&path).unwrap()).unwrap();
+    assert_eq!(
+        edit(&mut c, Command::Recalculate { id: Some(id) }).cells[0].result_text,
+        fine
+    );
+    let domain = Domain::Interval("[0, 2]".parse().unwrap());
+    let result = edit(
+        &mut c,
+        Command::Assume {
+            symbol: "x".into(),
+            assumption: Assumption {
+                domain,
+                nonzero: true,
+                ..Default::default()
+            },
+        },
+    );
+    let cell = &result.cells[0].cell;
+    assert_eq!(
+        cell.calculation.as_ref().unwrap().max_width.as_deref(),
+        Some("1/1000")
+    );
+    let g = &c.project().graph;
+    let Node::RootIntervals(pairs) = &g.nodes[output(&c, id)] else {
+        panic!("expected intervals")
+    };
+    let [[a, b]] = pairs.as_slice() else {
+        panic!("expected only the positive repeated root")
+    };
+    let (a, b) = (g.value(*a).unwrap(), g.value(*b).unwrap());
+    let two = graph::rational("2").unwrap();
+    assert!(&a * &a < two && &b * &b > two);
+    assert!(b - a <= graph::rational("1/1000").unwrap());
+    let package = reproduction::capture(c.project()).unwrap();
+    let reloaded = reproduction::from_bytes(&reproduction::to_bytes(&package).unwrap()).unwrap();
+    assert!(reproduction::verify(&reloaded).unwrap().reproduced);
+    for width in ["", "no", "-1", "0", "0.000", "1/0", "1/2/3"] {
+        assert!(matches!(
+            rejected(&mut c, run(width)),
+            Error::InvalidRootWidth
+        ));
+    }
+    let invalid_operation = Command::Transform {
+        id,
+        operation: "count_real_roots".into(),
+        variable: "x".into(),
+        max_width: Some("1/10".into()),
+        bindings: BTreeMap::new(),
+    };
+    assert!(matches!(
+        rejected(&mut c, invalid_operation),
+        Error::InvalidRootWidth
+    ));
+}
+
+#[test]
+fn isolation_budget_applies_to_all_refined_intervals_atomically() {
+    let mut c = core();
+    let quartic = "x^4-5*x^2+5=0";
+    let id = define(&mut c, "f", quartic, false);
+    let refine = || Command::Transform {
+        id,
+        variable: "x".into(),
+        operation: "isolate_real_roots".into(),
+        max_width: Some(format!("0.{}1", "0".repeat(100))),
+        bindings: BTreeMap::new(),
+    };
+    assert!(matches!(
+        rejected(&mut c, refine()),
+        Error::RootIsolationLimit
+    ));
+    let change = |source: &str| Command::Define {
+        id: Some(id),
+        name: "f".into(),
+        source: source.into(),
+    };
+    edit(&mut c, change("x=0"));
+    edit(&mut c, refine());
+    let changed = edit(&mut c, change(quartic));
+    assert_eq!(changed.cells[0].cell.source, quartic);
+    assert_eq!(
+        changed.cells[0].cell.calculation_error.as_deref(),
+        Some("root_isolation_limit")
+    );
+    assert!(changed.cells[0].cell.output.is_none());
+    let recovered = edit(
+        &mut c,
+        Command::Assume {
+            symbol: "x".into(),
+            assumption: Assumption {
+                domain: Domain::Interval("[0,1]".parse().unwrap()),
+                ..Default::default()
+            },
+        },
+    );
+    assert_eq!(recovered.cells[0].result_text.as_deref(), Some("∅"));
+    assert!(recovered.cells[0].cell.calculation_error.is_none());
 }

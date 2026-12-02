@@ -113,6 +113,7 @@ fn equations_and_matrix_constructors_keep_their_math_types() {
     edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id: 1,
             operation: "solve".into(),
             variable: "x".into(),

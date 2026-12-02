@@ -24,6 +24,8 @@ struct Calculate {
     bindings: BTreeMap<String, f64>,
     #[serde(default)]
     exact_bindings: BTreeMap<String, String>,
+    #[serde(default)]
+    max_width: Option<String>,
 }
 fn compute() -> String {
     "compute".into()
@@ -67,6 +69,7 @@ fn calculate_cell(args: Calculate) -> symbio_core::Result<(AppCore, symbio_core:
             operation: args.operation,
             variable: args.variable,
             bindings: args.bindings,
+            max_width: args.max_width,
         }
     };
     let cell = apply(&mut core, command)?
@@ -103,6 +106,9 @@ pub fn execute(name: &str, arguments: Value) -> Result<Value, InvalidToolCall> {
                 || args.source.len() > 2048
                 || args.assumptions.len() > 64
                 || args.bindings.len() > 64
+                || args.max_width.as_ref().is_some_and(|width| {
+                    args.operation != "isolate_real_roots" || width.len() > 120
+                })
                 || args.exact_bindings.len() > 64
                 || (args.operation == "substitute") == args.exact_bindings.is_empty()
                 || (!args.bindings.is_empty() && args.operation != "evaluate")
@@ -115,6 +121,7 @@ pub fn execute(name: &str, arguments: Value) -> Result<Value, InvalidToolCall> {
                     "expand",
                     "solve",
                     "count_real_roots",
+                    "isolate_real_roots",
                     "determinant",
                     "inverse",
                     "transpose",
@@ -152,5 +159,6 @@ pub(super) fn solve_intersection(
         assumptions: BTreeMap::from([("x".into(), assumption)]),
         bindings: BTreeMap::new(),
         exact_bindings: BTreeMap::new(),
+        max_width: None,
     })
 }

@@ -38,6 +38,25 @@ function formula(html){
  const zoom=button('formula_focus','float',()=>showFormula(html),{class:'formula-zoom'});
  n.append(body,zoom);return n;
 }
+// Keep a union sign with its interval when a long result wraps. Zoom retains the full expression.
+function notebookResultFormula(c){
+ const result=formula(c.result_mathml);
+ if(c.output.operation!=='isolate_real_roots')return result;
+ const body=result.querySelector('.math-scroll'),math=body.firstElementChild;
+ const terms=Array.from(math?.firstElementChild?.children??[]);
+ if(terms.length<3||terms.length%2!==1||!terms.every((term,i)=>
+  i%2===0?term.localName==='mrow':term.localName==='mo'&&term.textContent==='∪'))return result;
+ const parts=[];
+ for(let i=0;i<terms.length;i+=2){
+  const part=math.cloneNode(false);
+  if(i>0)part.append(terms[i-1]);
+  part.append(terms[i]);
+  parts.push(part);
+ }
+ body.classList.add('root-intervals');
+ body.replaceChildren(...parts);
+ return result;
+}
 function showFormula(html){
  const body=el('div',{class:'formula-stage'});body.innerHTML=html;
  const size=el('input',{type:'range',min:22,max:72,value:44,'aria-label':t('formula_size'),oninput:e=>body.style.setProperty('--formula-size',e.target.value+'px')});
@@ -56,7 +75,7 @@ function showBranchComparison(){
  const side=(c)=>{
   if(!c)return el('div',{class:'comparison-side quiet',text:'—'});
   const box=el('div',{class:'comparison-side'},formula(c.mathml));for(const ref of box.querySelectorAll('[data-reference]')){ref.removeAttribute('role');ref.removeAttribute('tabindex');ref.removeAttribute('title');ref.removeAttribute('aria-label');}
-  if(c.calculation){const r=c.calculation,params=Object.entries({...r.bindings,...r.exact_bindings}).map(([k,v])=>k+' = '+v).join(', ');box.append(el('div',{class:'small',text:t(r.operation)+(r.variable&&['differentiate','integrate','solve','solve_polynomial','count_real_roots'].includes(r.operation)?' · '+r.variable:'')+(params?' · '+params:'')}));}
+  if(c.calculation){const r=c.calculation,params=Object.entries({...r.bindings,...r.exact_bindings}).map(([k,v])=>k+' = '+v).join(', ');box.append(el('div',{class:'small',text:t(r.operation)+(r.variable&&['differentiate','integrate','solve','solve_polynomial','count_real_roots','isolate_real_roots'].includes(r.operation)?' · '+r.variable:'')+(params?' · '+params:'')}));}
   if(c.output?.value!=null&&!c.result_mathml)box.append(el('div',{text:String(c.output.value)}));
   if(c.result_mathml)box.append(el('div',{class:'small',text:t('result')}),formula(c.result_mathml));
   if(c.output)box.append(el('div',{class:'small',text:t(c.output.trust)+' · '+t(c.output.precision)+' · '+c.output.engine}),...c.output.conditions.map(v=>el('div',{class:'small',text:conditionLabel(v)})));
@@ -122,9 +141,16 @@ function documentPicker(){
  return el('div',{class:'document-picker'},icon('documents'),picker,button('close_document','close',()=>action(()=>fileAction('close_document'))));
 }
 function toolbar(){const title=field('name',current?.name||'Symbio',{class:'title-input',onchange:e=>action(()=>mutate({method:'math.rename',name:e.target.value}))});const languages=el('select',{'aria-label':t('locale'),onchange:e=>dockCommand({kind:'locale',locale:e.target.value})},el('option',{value:'en',text:'EN'}),el('option',{value:'ja',text:'日本語'}),el('option',{value:'zh-CN',text:'简体中文'}));languages.value=locale;return el('div',{class:'toolbar'},el('div',{class:'brand'},el('span',{class:'brand-mark',text:'∿'}),'Symbio'),title,documentPicker(),el('span',{class:'spacer'}),view==='preview'?el('span',{class:'preview-banner',text:t('preview')}):null,button('undo','undo',()=>action(()=>mutate({method:'math.undo'})),current?.can_undo?{}:{disabled:''}),button('redo','redo',()=>action(()=>mutate({method:'math.redo'})),current?.can_redo?{}:{disabled:''}),el('span',{class:'separator'}),button('new_document','new',()=>action(()=>fileAction('new_document'))),button('open_document','open',()=>action(()=>fileAction('open_document'))),button('save','save',()=>action(()=>fileAction('save'))),button('save_as','saveAs',()=>action(()=>fileAction('save_as'))),el('span',{class:'small toolbar-status',role:'status',title:detail||current?.path||t('untitled'),text:['ready','working'].includes(statusKey)?t(current?.dirty||!current?.path?'unsaved':'saved'):t(statusKey)}),button('export','json',showJson),button('reset_layout','reset',()=>dockCommand({kind:'reset'})),languages)}
+function addFormula(){
+ return action(()=>{
+  const names=new Set(current.cells.map(c=>c.name));
+  let suffix=Math.max(0,...current.cells.map(c=>c.id))+1;
+  while(names.has(`e${suffix}`))suffix++;
+  return mutate({method:'math.define_latex',id:null,name:`e${suffix}`,source:'x^{2}'});
+ });
+}
 function objects(){
- const add=()=>action(()=>mutate({method:'math.define_latex',id:null,name:`e${Math.max(0,...current.cells.map(c=>c.id))+1}`,source:'x^{2}'}));
- const out=el('div',{class:'content side-content'},el('div',{class:'section-title'},el('h2',{text:t('expressions')}),button('add','add',add)));
+ const out=el('div',{class:'content side-content'},el('div',{class:'section-title'},el('h2',{text:t('expressions')}),button('add','add',addFormula)));
  out.append(el('ul',{class:'object-list'},...current.cells.map(c=>{const preview=el('div',{class:'object-formula'});preview.innerHTML=c.mathml;const parameters=c.parameters??c.symbols;const signature=c.dependent_symbol?`${parameters.join(', ')||'—'} → ${c.dependent_symbol}`:parameters.length?parameters.join(', '):c.dependencies?.length?`${t('references')} · ${c.dependencies.length}`:t('constant_expression');return el('li',{},el('button',{class:'object-row','aria-pressed':current.selected===c.id,onclick:()=>action(()=>selectCell(c.id))},el('span',{class:'symbol',text:c.name}),el('span',{class:'object-meta'},el('span',{text:signature}),preview)))})));
  out.append(el('div',{class:'section-title'},el('h2',{text:t('assumptions')}),button('unassigned_domain_help','info',()=>{})));
  const symbols=[...new Set([...Object.keys(current.assumptions),...current.cells.flatMap(c=>c.parameters??c.symbols)])].sort();for(const symbol of symbols)out.append(assumptionForm(symbol,current.assumptions[symbol]??{domain:'unspecified',nonzero:false,dimension:null},!current.assumptions[symbol]));
@@ -362,8 +388,15 @@ function showResearch() {
 }
 function notebook(){
  const out=el('div',{class:'content notebook'});
- if(api)out.append(el('div',{class:'ink-launch research-launch'},button('research','research',showResearch),button('handwriting','edit',()=>action(()=>editHandwriting()))));
- if(!current.cells.length)out.append(el('div',{class:'empty',text:t('empty')}));
+ if(api){
+  const add=el('button',{type:'button',class:'notebook-add',onclick:addFormula},icon('add'),t('add'));
+  const tools=el('div',{class:'notebook-tools'},
+   current.cells.length?add:null,el('span',{class:'spacer'}),
+   button('research','research',showResearch),
+   button('handwriting','handwriting',()=>action(()=>editHandwriting())));
+  out.append(tools);
+  if(!current.cells.length)out.append(el('div',{class:'notebook-empty'},add));
+ }else if(!current.cells.length)out.append(el('div',{class:'empty',text:t('empty')}));
  for(const c of current.cells)out.append(cell(c));
  return out;
 }
@@ -389,11 +422,46 @@ function cell(c){
  const exactValues={...(c.calculation?.exact_bindings||{}),...(drafts.get(c.id)?.exactBindings||{})};
  const bindingValues={...(c.calculation?.operation==='evaluate'?c.calculation.bindings:{}),...(drafts.get(c.id)?.numericBindings||{})};
  const variable=field('variable',drafts.get(c.id)?.variable??c.calculation?.variable??'x',{class:'variable',spellcheck:'false',autocorrect:'off',autocapitalize:'off',oninput:e=>{remember(c.id,'variable',e.target.value);updateOperationLabels()}});
- const run=operation=>action(async()=>{if(operation==='substitute'){const values=Object.fromEntries([...exactInputs.querySelectorAll('input')].filter(n=>n.value.trim()).map(n=>[n.dataset.symbol,n.value.trim()]));if(!Object.keys(values).length)throw {code:'exact_bindings_required'};await commit(c);await mutate({method:'math.substitute',id:c.id,values});finishEdit();return;}const values={};if(operation==='evaluate'){for(const input of numericInputs.querySelectorAll('input')){if(input.value.trim()===''||!input.validity.valid||!Number.isFinite(input.valueAsNumber))throw {code:'numeric_bindings_required'};values[input.dataset.symbol]=input.valueAsNumber;}}await commit(c);await mutate({method:'math.transform',id:c.id,operation,variable:variable.value,bindings:values});finishEdit();});
+ const widthDraftKey='rootWidth:'+current.active;
+ const widthInput=field('root_max_width',drafts.get(c.id)?.[widthDraftKey]??c.calculation?.max_width??'',{
+  class:'isolation-width',type:'text',placeholder:'1',maxlength:120,spellcheck:'false',
+  'data-focus':`root-width-${c.id}`,title:t('root_width_help'),
+  oninput:e=>remember(c.id,widthDraftKey,e.target.value),
+  onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();run('isolate_real_roots');}}
+ });
+ const run=operation=>action(async()=>{
+  if(operation==='substitute'){
+   const values=Object.fromEntries([...exactInputs.querySelectorAll('input')].filter(n=>n.value.trim()).map(n=>[n.dataset.symbol,n.value.trim()]));
+   if(!Object.keys(values).length)throw {code:'exact_bindings_required'};
+   await commit(c);await mutate({method:'math.substitute',id:c.id,values});finishEdit();return;
+  }
+  const command={method:'math.transform',id:c.id,operation,variable:variable.value,bindings:{}};
+  if(operation==='isolate_real_roots' && widthInput.value.trim()){
+   const width=widthInput.value.trim();
+   if(!/^(?:[0-9]+(?:\/[0-9]+|\.[0-9]*)?|\.[0-9]+)$/.test(width)||!width.split('/').every(part=>/[1-9]/.test(part))){
+    widthInput.focus();throw {code:'invalid_root_width'};
+   }
+   command.max_width=width;
+  }
+  if(operation==='evaluate'){
+   for(const input of numericInputs.querySelectorAll('input')){
+    if(input.value.trim()===''||!input.validity.valid||!Number.isFinite(input.valueAsNumber))throw {code:'numeric_bindings_required'};
+    command.bindings[input.dataset.symbol]=input.valueAsNumber;
+   }
+  }
+  await commit(c);await mutate(command);
+  if(operation==='isolate_real_roots' && drafts.has(c.id))delete drafts.get(c.id)[widthDraftKey];
+  finishEdit();
+ });
  const contextual=el('span',{class:'context-operations'});let cellKind=c.kind||'scalar';
  function updateKind(result){const kind=result.kind||c.kind||'scalar';cellKind=kind;if(contextual.parentElement)contextual.parentElement.dataset.kind=kind;contextual.replaceChildren();
-  const operations=kind==='matrix'?{determinant:'det',inverse:'A⁻¹',transpose:'Aᵀ'}:kind==='equation'?{solve:'x = ?',count_real_roots:t('count_real_roots'),solve_polynomial:'x = ? · CAS'}:{};
-  for(const [operation,glyph]of Object.entries(operations))contextual.append(el('button',{type:'button',title:t(operation),'aria-label':`${t(operation)} ${c.id}`,'data-operation':operation,onclick:()=>run(operation),...(operation==='solve_polynomial'&&!casRuntime?.python?{disabled:'',title:t('cas_unavailable')}: {})},glyph));
+  const operations=kind==='matrix'?{determinant:'det',inverse:'A⁻¹',transpose:'Aᵀ'}:kind==='equation'?{solve:'x = ?',count_real_roots:t('count_real_roots'),isolate_real_roots:t('isolate_real_roots'),solve_polynomial:'x = ? · CAS'}:{};
+  for(const [operation,glyph]of Object.entries(operations)){
+   const control=el('button',{type:'button',title:t(operation),'aria-label':`${t(operation)} ${c.id}`,'data-operation':operation,onclick:()=>run(operation),...(operation==='solve_polynomial'&&!casRuntime?.python?{disabled:'',title:t('cas_unavailable')}: {})},glyph);
+   if(operation==='isolate_real_roots'){
+    contextual.append(el('span',{class:'isolation-controls'},label('root_max_width',widthInput),control));
+   }else contextual.append(control);
+  }
  }
  updateKind({kind:c.kind});
  const secondary=el('div',{class:'operation-bar secondary-operations'},
@@ -427,7 +495,6 @@ function cell(c){
   form.append(el('div',{class:'source-editor'},source,el('div',{class:'cell-top'},button('apply','check',()=>form.requestSubmit()),button('discard_edit','undo',discardSource),keyboardButton(c,'source',source),sourceFormat,button('latex_help','info',()=>source.focus()),button('reference_help','branch',()=>source.focus()),segLabel),preview));
   if(keyboard?.id===c.id&&keyboard.kind==='source')form.querySelector('.source-editor').append(createMathKeyboard(source,{id:`${current.active}:${c.id}`,mode:format,onRun:run,onClose:()=>{keyboard=null;render()}}));
  }
- form.append(ops,exactSettings,numericSettings);
  function updateOperationLabels(){const symbol=variable.value.trim()||'x';for(const [key,text]of Object.entries({differentiate:`${inputSymbols.some(s=>s!==symbol)?'∂/∂':'d/d'}${symbol}`,integrate:`∫ d${symbol}`,solve:`${symbol} = ?`,solve_polynomial:`${symbol} = ? · CAS`})) {const control=contextual.querySelector(`[data-operation="${key}"]`)||secondary.querySelector(`[data-operation="${key}"]`);if(control)control.textContent=text;}}
  updateOperationLabels();
 
@@ -436,14 +503,19 @@ function cell(c){
  if(c.output){
   const conditions=c.output.conditions.map(condition=>el('li',{text:conditionLabel(condition)}));
   const precision=c.output.precision==='exact'?t('exact'):c.output.precision==='float64; no certified error bound'?t('float64'):c.output.precision;
-  form.append(el('div',{class:'output'},
+  const revision=c.calculated_revision==null?null:el('span',{
+   class:'result-revision',title:`${t('recalculated')} · r${c.calculated_revision}`,
+   'aria-label':`${t('recalculated')} · r${c.calculated_revision}`,text:`r${c.calculated_revision}`});
+  const heading=el('div',{class:'output-header'},
+   el('strong',{class:'result-operation',text:t(c.output.operation)}),
+   el('div',{class:'result-evidence'},el('span',{text:precision}),
+    el('span',{class:`trust-badge ${c.output.trust}`,text:t(c.output.trust)}),revision));
+  form.append(el('div',{class:'output'},heading,
    el('div',{class:'equation-row'},el('span',{class:'equation-label',text:t('result')}),
-    c.result_mathml?formula(c.result_mathml):el('div',{class:'numeric',text:c.result_text})),
-   conditions.length?el('div',{class:'result-conditions'},el('strong',{text:t('conditions')}),el('ul',{},...conditions)):null,
-   el('div',{class:'output-header'},el('span',{text:t(c.output.operation)}),el('span',{text:precision}),
-    el('span',{class:`trust-badge ${c.output.trust}`,text:t(c.output.trust)}))));
+    c.result_mathml?notebookResultFormula(c):el('div',{class:'numeric',text:c.result_text})),
+   conditions.length?el('div',{class:'result-conditions'},el('strong',{text:t('conditions')}),el('ul',{},...conditions)):null));
  }else if(!c.calculation_error&&selected)form.append(el('div',{class:'small no-result',text:t('no_result')}));
- form.append(more);
+ form.append(ops,exactSettings,numericSettings,more);
  if(c.dependencies?.length){const links=el('div',{class:'cell-dependencies'},el('span',{class:'small',text:t('references')}));for(const id of c.dependencies){const dependency=current.cells.find(c=>c.id===id);links.append(el('button',{type:'button',class:'reference-chip',onclick:()=>action(()=>selectCell(id)),text:dependency.name}));}form.append(links);form.append(el('details',{class:'resolved-definition'},el('summary',{text:t('resolved_definition')}),formula(c.resolved_mathml)));}
 
  const note=el('textarea',{'aria-label':`${t('note')} ${c.id}`,rows:2,maxlength:4096,'data-focus':`note-${c.id}`,oninput:e=>remember(c.id,'note',e.target.value)});note.value=valueFor(c,'note');
@@ -456,7 +528,6 @@ function cell(c){
  })),button('keyboard_note_help','info',()=>note.focus()));
  const noteKeyboard=keyboard?.id===c.id&&keyboard.kind==='note'?createMathKeyboard(note,{id:noteKey,mode:'latex',includeReference:true,onClose:()=>{keyboard=null;render()}}):null;
  const noteDisclosureKey=sectionKey(`note-${c.id}`);const noteSection=el('details',{class:'cell-note',...((showNotePreview||expandedSections.has(noteDisclosureKey))?{open:''}:{})},el('summary',{text:t('note')}),noteTools,note,showNotePreview?latexPreview(note):null,noteKeyboard,button('save_note','check',()=>action(async()=>{await mutate({method:'math.note',id:c.id,text:note.value});const d=drafts.get(c.id);if(d)delete d.note;await publishDrafts();})));noteSection.addEventListener('toggle',()=>{if(noteSection.open)expandedSections.add(noteDisclosureKey);else expandedSections.delete(noteDisclosureKey)});form.append(noteSection);
- if(c.calculated_revision!=null)form.append(el('div',{class:'small calculation-revision',text:`${t('recalculated')} · r${c.calculated_revision}`}));
  refreshDraft();
  const edit=button('edit_cell','edit',()=>{if(editing&&draftChanged){status('draft_pending');return}if(editing)expandedEditors.delete(editorKey);else expandedEditors.add(editorKey);render();if(!editing)root.querySelector(`[data-focus="source-${c.id}"]`)?.focus();},{'aria-expanded':editing});
  return el('article',{class:'cell','data-cell':c.id,'data-selected':selected},el('div',{class:'cell-top'},el('button',{type:'button',class:'cell-number','aria-label':`${t('select_cell')} ${c.name}`,'aria-pressed':selected,onclick:()=>action(()=>selectCell(c.id)),text:String(c.id).padStart(2,'0')}),name,el('span',{class:'spacer'}),api&&c.has_ink?button('handwriting_reedit','handwriting',()=>action(()=>editHandwriting(c))):null,edit,button('remove','remove',()=>action(()=>mutate({method:'math.remove',id:c.id})))),form);
@@ -477,7 +548,7 @@ function graphEditor(c){
  const mode=el('select',{'aria-label':t('source_format'),onchange:e=>{const to=e.target.value;action(async()=>{const converted=await invoke('convert_source',{source:valueFor(c,'source'),fromFormat:format,toFormat:to});graphRemember(c,'source',converted);graphRemember(c,'source_format',to);await publishDrafts()})}},el('option',{value:'expression',text:t('expression_format')}),el('option',{value:'latex',text:'LaTeX'}));mode.value=format;
  const preview=el('div',{class:'latex-preview input-render'});
  bindLatexPreview(source,preview,{request:async text=>{const latex=format==='latex'?text:await invoke('convert_source',{source:text,fromFormat:'expression',toFormat:'latex'});return invoke('preview_latex',{source:latex,id:c.id})},translate:t,renderFormula:formula});
- const result=el('div',{class:'graph-output'});if(c.calculation_error)result.append(el('div',{class:'calculation-error',text:t(c.calculation_error)}));else if(c.output){result.append(el('div',{class:'small',text:t(c.output.operation)+' · '+t(c.output.trust)}),c.result_mathml?formula(c.result_mathml):el('div',{class:'numeric',text:c.result_text}));}
+ const result=el('div',{class:'graph-output'});if(c.calculation_error)result.append(el('div',{class:'calculation-error',text:t(c.calculation_error)}));else if(c.output){result.append(el('div',{class:'small',text:t(c.output.operation)+' · '+t(c.output.trust)}),c.result_mathml?notebookResultFormula(c):el('div',{class:'numeric',text:c.result_text}));}
  const discard=()=>action(async()=>{const d=drafts.get(c.id);if(d)for(const key of ['name','source','source_format','graphBase'])delete d[key];keyboard=null;graphEditing=null;await publishDrafts()});
  const k=button('math_keyboard','keyboard',()=>{const start=source.selectionStart,end=source.selectionEnd;keyboard=keyboard?.id===c.id&&keyboard.kind==='graph'?null:{id:c.id,kind:'graph'};render();const next=root.querySelector(`[data-focus="graph-source-${c.id}"]`);if(next){next.focus();next.setSelectionRange(start,end)}},{onpointerdown:e=>e.preventDefault()});
  const out=el('section',{class:'graph-editor input-form','data-cell':c.id},el('div',{class:'graph-editor-title'},icon('edit'),el('strong',{text:t('edit_cell')}),el('span',{class:'spacer'}),button('discard_edit','close',discard)),el('div',{class:'graph-editor-row'},name,mode),source,el('div',{class:'graph-editor-row'},k,button('reference_help','info',()=>source.focus())),preview);
@@ -547,7 +618,7 @@ function inspector(){
  return out;
 }
 
-function conditionLabel(s){if(s==='distinct real roots counted by exact Sturm variations')return t('sturm_count');if(s.includes(': ∈ '))return s.replace(': ∈ ',' ∈ ').replace(/, nonzero$/,', '+t('nonzero'));if(s==='real roots; rational factorization checked in Rust; linear/quadratic factors only; not a formal proof')return t('polynomial_roots_checked');if(s==='factorization over rationals; coefficient identity checked in Rust')return t('factor_checked');if(s==='real roots; symbolic solver, not a formal proof')return t('real_roots');if(s==='antiderivative; add arbitrary constant C')return t('antiderivative');return s.replace(/: (Unspecified|Real|Nonnegative|Positive|Nonpositive|Negative|Complex|unspecified|real|nonnegative|positive|nonpositive|negative|complex)(, nonzero)?$/,(_,d,n)=>': '+t(d.toLowerCase())+(n?', '+t('nonzero'):''))}
+function conditionLabel(s){if(s.startsWith('root interval width ≤ '))return t('root_max_width')+' ≤ '+s.slice('root interval width ≤ '.length);if(s==='one distinct real root per isolating interval')return t('sturm_isolate');if(s==='distinct real roots counted by exact Sturm variations')return t('sturm_count');if(s.includes(': ∈ '))return s.replace(': ∈ ',' ∈ ').replace(/, nonzero$/,', '+t('nonzero'));if(s==='real roots; rational factorization checked in Rust; linear/quadratic factors only; not a formal proof')return t('polynomial_roots_checked');if(s==='factorization over rationals; coefficient identity checked in Rust')return t('factor_checked');if(s==='real roots; symbolic solver, not a formal proof')return t('real_roots');if(s==='antiderivative; add arbitrary constant C')return t('antiderivative');return s.replace(/: (Unspecified|Real|Nonnegative|Positive|Nonpositive|Negative|Complex|unspecified|real|nonnegative|positive|nonpositive|negative|complex)(, nonzero)?$/,(_,d,n)=>': '+t(d.toLowerCase())+(n?', '+t('nonzero'):''))}
 function commandLabel(c){const key=c.method?.replace('math.','');return `${t(c.operation||({define:'source',define_latex:'source',assume:'assumptions',branch_research:'research_approve_branch',select:'objects',checkout:'branch',rename:'name'}[key]||key))}${c.name?` · ${c.name}`:''}${c.symbol?` · ${c.symbol}`:''}`}
 function panel(name){if(name==='surface')return surfacePanel();const body=name==='objects'?objects():name==='notebook'?notebook():inspector();return el('section',{class:'panel'},header(name),body,footer(),el('div',{class:'dock-preview'}))}
 function surfaceSelect(id){return action(async()=>{surface=await invoke('surface_command',{command:{kind:'select',id:Number(id)}});})}
@@ -635,7 +706,10 @@ function render(){if(!current&&!view.startsWith('split'))return;
  root.querySelectorAll('.content').forEach((e,i)=>e.scrollTop=scrolls[i]||0);
  if(revealCell!=null&&(view==='notebook'||view==='preview')){const cell=root.querySelector(`.cell[data-cell="${revealCell}"]`);if(cell){cell.scrollIntoView({block:'nearest',behavior:'auto'});revealCell=null;}}
  if(focus){const f=[...root.querySelectorAll('[data-focus]')].find(n=>n.dataset.focus===focus);f?.focus();if(f&&selection!=null)f.setSelectionRange(selection,selectionEnd??selection)}
- if(!api||busy)root.querySelectorAll('button,input,select,textarea').forEach(e=>e.disabled=true);
+ if(!api||busy){
+  const controls=busy?'button,input,select,textarea':'button:not(.formula-zoom),input,select,textarea';
+  root.querySelectorAll(controls).forEach(e=>e.disabled=true);
+ }
 }
 async function showJson(){if(!api)return;await action(async()=>{const text=await invoke('export_document');const textarea=el('textarea',{'aria-label':t('json'),readonly:''});textarea.value=text;const dialog=el('dialog',{},el('div',{class:'dialog-head'},el('strong',{text:t('json')}),button('close','close',()=>dialog.close())),textarea,button('copy','json',()=>textarea.select()));dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();});}
 document.addEventListener('pointerdown',e=>{for(const menu of root.querySelectorAll('.surface-compare-menu[open]'))if(!menu.contains(e.target))menu.open=false;});

@@ -19,6 +19,7 @@ fn transform(c: &mut AppCore, op: &str, id: u64) -> Snapshot {
     apply(
         c,
         Command::Transform {
+            max_width: None,
             id,
             operation: op.into(),
             variable: "x".into(),
@@ -184,6 +185,7 @@ fn undefined_domains_are_not_erased() {
                 expected_revision: before,
                 actor: Actor::Human,
                 command: Command::Transform {
+                    max_width: None,
                     id,
                     operation: "simplify".into(),
                     variable: "x".into(),
@@ -272,6 +274,7 @@ fn numeric_result_is_not_a_proof() {
     let s = apply(
         &mut c,
         Command::Transform {
+            max_width: None,
             id: 1,
             operation: "evaluate".into(),
             variable: "x".into(),

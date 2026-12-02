@@ -38,6 +38,7 @@
               "expand",
               "solve",
               "count_real_roots",
+              "isolate_real_roots",
               "determinant",
               "inverse",
               "transpose",
@@ -140,6 +141,13 @@
             "propertyNames": {
               "pattern": "^[A-Za-z_][A-Za-z_0-9]{0,47}$"
             }
+          },
+          "max_width": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^(?:[0-9]+(?:/[0-9]+|\\.[0-9]*)?|\\.[0-9]+)$",
+            "description": "Positive rational maximum interval width for isolate_real_roots. Omit for width 1. Pass exact text such as 1/100 or 0.01."
           }
         },
         "allOf": [
@@ -188,6 +196,23 @@
               "properties": {
                 "exact_bindings": {
                   "maxProperties": 0
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "max_width"
+              ]
+            },
+            "then": {
+              "required": [
+                "operation"
+              ],
+              "properties": {
+                "operation": {
+                  "const": "isolate_real_roots"
                 }
               }
             }

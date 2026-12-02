@@ -23,6 +23,7 @@ fn transform(core: &mut AppCore, operation: &str) -> Snapshot {
     apply(
         core,
         Command::Transform {
+            max_width: None,
             id: 1,
             operation: operation.into(),
             variable: "x".into(),

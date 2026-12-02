@@ -264,6 +264,8 @@ Run `symbio-cli mcp` for stateless Rust calculations and LaTeX previews over MCP
 
 Enter an equation in Expression or LaTeX mode and select **Count real roots** to count distinct roots in its current real domain. The Rust kernel handles rational polynomials up to degree 32, including irreducible cubic and higher-degree factors. For example, `(x-1)^4*x^2*(x+2)=0` has three distinct roots on `[-2, 1]` and one on `(-2, 1)`. Changing the domain recalculates the count. The same operation is available as `count_real_roots` through the CLI and MCP.
 
+Select **Isolate real roots** to locate each root. For `x^3-3*x+1=0`, the notebook displays `(-2, -1) ∪ (0, 1) ∪ (1, 2)`. Each open interval contains exactly one root. A root encountered at an included endpoint or a subdivision point appears as a singleton such as `{0}`. Set **Max width** to a positive fraction or decimal such as `1/1000` or `0.001` to refine the intervals. Leaving it blank uses 1. The CLI and MCP accept the same operation as `isolate_real_roots` with an optional `max_width` string. The notebook retains the requested width for recalculation and replay.
+
 With local SymPy configured, the equation action `x = ? · CAS` finds exact real roots when every rational factor has degree one or two (total degree ≤32). Rust checks the factor-product identity and solves every factor. Higher-degree residual factors reject the complete operation, so partial roots are never presented as all solutions. The original `x = ?` remains an offline quadratic solver. See [scope and evidence](docs/cas.md) and [an importable equation](examples/cas-polynomial.mathjson.json).
 
 ### OpenMath XML exchange

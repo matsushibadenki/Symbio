@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from fractions import Fraction
 import jsonschema
 ROOT=Path(__file__).resolve().parents[1]
 subprocess.run(['cargo','build','--locked','--offline','-p','symbio-cli'],cwd=ROOT,check=True)
@@ -40,6 +41,22 @@ with tempfile.TemporaryDirectory(prefix='symbio-mcp-') as directory:
     r=call('math_calculate',{'source':r'\int_0^2 x^2\,dx','source_format':'latex'})
     assert not r['isError'] and r['structuredContent']['cell']['result_text']=='8/3'
     assert r['structuredContent']['cell']['output']['trust']=='symbolic'
+    r=call('math_calculate',{'source':'x^3-3*x+1=0','operation':'isolate_real_roots'})
+    cell=r['structuredContent']['cell']
+    assert not r['isError'] and cell['result_text']=='(-2, -1) ∪ (0, 1) ∪ (1, 2)'
+    nodes={item['id']:item['node'] for item in r['structuredContent']['seg']['nodes']}
+    assert nodes[cell['output']['root']]['op']=='root_intervals'
+    r=call('math_calculate',{'source':'(x^2-2)^2=0','operation':'isolate_real_roots',
+                             'max_width':'1/1000','assumptions':{'x':{'domain':'positive'}}})
+    result=r['structuredContent']
+    assert not r['isError'] and result['cell']['calculation']['max_width']=='1/1000'
+    nodes={item['id']:item['node'] for item in result['seg']['nodes']}
+    pair,=nodes[result['cell']['output']['root']]['args']
+    a,b=(Fraction(nodes[i]['args']) for i in pair)
+    assert a*a < 2 < b*b and 0 < b-a <= Fraction(1,1000)
+    r=call('math_calculate',{'source':'x^2=2','operation':'isolate_real_roots','max_width':'0'})
+    assert r['isError'] and r['structuredContent']['error']['code']=='invalid_root_width'
+    assert rpc('tools/call',{'name':'math_calculate','arguments':{'source':'x','max_width':'0.01'}})['error']['code']==-32602
     r=call('math_calculate',{'source':'sqrt(x^2)','assumptions':{'x':{'domain':'real'}}})
     assert r['structuredContent']['cell']['result_text']=='abs(x)'
     r=call('math_calculate',{'source':'sqrt(x^2)'})

@@ -95,6 +95,7 @@ fn nested_lists_are_matrices_and_multiply_uses_matrix_product() {
     edit(
         &mut copy,
         Command::Transform {
+            max_width: None,
             id: 1,
             operation: "determinant".into(),
             variable: "x".into(),
@@ -110,6 +111,7 @@ fn explicit_equations_can_be_solved_after_import() {
     edit(
         &mut c,
         Command::Transform {
+            max_width: None,
             id: 1,
             operation: "solve".into(),
             variable: "x".into(),

@@ -488,19 +488,7 @@ pub fn verify_with_cas(package: &Package, allow_cas: bool) -> Result<Report> {
         if let Some(plan) = &original.calculation
             && (original.expected.output.is_some() || original.expected.error.is_some())
         {
-            let command = if plan.operation == "substitute" {
-                Command::Substitute {
-                    id,
-                    values: plan.exact_bindings.clone(),
-                }
-            } else {
-                Command::Transform {
-                    id,
-                    operation: plan.operation.clone(),
-                    variable: plan.variable.clone(),
-                    bindings: plan.bindings.clone(),
-                }
-            };
+            let command = plan.command(id);
             let mut trial = project.clone();
             let actual = match crate::execute(&mut trial, &command) {
                 Ok(()) => {

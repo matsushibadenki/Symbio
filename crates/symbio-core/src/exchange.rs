@@ -8,6 +8,8 @@ pub struct MathInput {
     pub source: String,
     pub operation: String,
     pub variable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<String>,
     #[serde(default)]
     pub bindings: BTreeMap<String, f64>,
     #[serde(default)]
@@ -63,6 +65,7 @@ pub fn compute(input: &MathInput) -> Result<CellView> {
             operation: input.operation.clone(),
             variable: input.variable.clone(),
             bindings: input.bindings.clone(),
+            max_width: input.max_width.clone(),
         },
     })?;
     snapshot

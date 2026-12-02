@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use symbio_core::{exchange::*, *};
 fn input(source: &str, operation: &str) -> MathInput {
     MathInput {
+        max_width: None,
         source: source.into(),
         operation: operation.into(),
         variable: "x".into(),

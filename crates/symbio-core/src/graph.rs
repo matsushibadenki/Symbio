@@ -86,6 +86,8 @@ pub enum Node {
         entries: Vec<Id>,
     },
     Equation(Id, Id),
+    /// Open isolating intervals in ascending order. Equal endpoints denote one exact root.
+    RootIntervals(Vec<[Id; 2]>),
     Solutions {
         variable: String,
         values: Vec<Id>,
@@ -134,6 +136,7 @@ impl Node {
             | Self::DiagonalMatrix(entries)
             | Self::MatrixTensor(entries)
             | Self::VectorTensor(entries) => entries.clone(),
+            Self::RootIntervals(bounds) => bounds.iter().flatten().copied().collect(),
             Self::Solutions { values, .. } => values.clone(),
             _ => vec![],
         }
@@ -297,6 +300,30 @@ impl Graph {
                 {
                     return Err(Error::Invalid("matrix shape".into()));
                 }
+                Node::RootIntervals(bounds) => {
+                    if bounds.len() > MAX_SOLUTIONS {
+                        return Err(Error::Limit);
+                    }
+                    let mut previous = None;
+                    for [a, b] in bounds {
+                        let lo = self
+                            .value(*a)
+                            .ok_or_else(|| Error::Invalid("root interval endpoint".into()))?;
+                        let hi = self
+                            .value(*b)
+                            .ok_or_else(|| Error::Invalid("root interval endpoint".into()))?;
+                        if lo > hi
+                            || previous.as_ref().is_some_and(|(end, point)| {
+                                end > &lo || *point && lo == hi && end == &lo
+                            })
+                        {
+                            return Err(Error::Invalid(
+                                "root intervals must be ordered and disjoint".into(),
+                            ));
+                        }
+                        previous = Some((hi, a == b));
+                    }
+                }
                 Node::Solutions { values, .. } if values.len() > MAX_SOLUTIONS => {
                     return Err(Error::Limit);
                 }
@@ -450,6 +477,7 @@ impl Graph {
             | Node::Matrix { .. }
             | Node::Equation(..)
             | Node::Solutions { .. } => self.structured_math(id, depth)?,
+            Node::RootIntervals(..) => self.format(id, true, depth)?,
             Node::Approximate { .. }
             | Node::Number(_)
             | Node::Symbol(_)
@@ -606,6 +634,40 @@ impl Graph {
                     .collect::<Result<Vec<_>>>()?
                     .join(", ")
             ),
+            Node::RootIntervals(bounds) => {
+                if bounds.is_empty() {
+                    if math {
+                        "<mo>∅</mo>".into()
+                    } else {
+                        "∅".into()
+                    }
+                } else {
+                    let mut parts = Vec::with_capacity(bounds.len());
+                    for [a, b] in bounds {
+                        let lo = f(*a)?;
+                        let part = if a == b {
+                            if math {
+                                format!("<mrow><mo>{{</mo>{lo}<mo>}}</mo></mrow>")
+                            } else {
+                                format!("{{{lo}}}")
+                            }
+                        } else {
+                            let hi = f(*b)?;
+                            if math {
+                                format!("<mrow><mo>(</mo>{lo}<mo>,</mo>{hi}<mo>)</mo></mrow>")
+                            } else {
+                                format!("({lo}, {hi})")
+                            }
+                        };
+                        parts.push(part);
+                    }
+                    if math {
+                        format!("<mrow>{}</mrow>", parts.join("<mo>∪</mo>"))
+                    } else {
+                        parts.join(" ∪ ")
+                    }
+                }
+            }
             Node::Equation(a, b) => format!("{} = {}", f(*a)?, f(*b)?),
             Node::Solutions { variable, values } => format!(
                 "{variable} in {{{}}}",

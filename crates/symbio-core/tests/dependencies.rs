@@ -45,6 +45,7 @@ fn transform(core: &mut AppCore, id: u64, op: &str, bindings: BTreeMap<String, f
     edit(
         core,
         Command::Transform {
+            max_width: None,
             id,
             operation: op.into(),
             variable: "x".into(),
