@@ -1,0 +1,93 @@
+// Each source is complete LaTeX for a normal notebook cell. Labels are localized separately.
+const latex = String.raw;
+
+export const snippetCatalog = {
+  mathematics: {
+    algebra: [
+      {id: 'linear', source: latex`3x-7=0`, keywords: 'linear equation solve'},
+      {id: 'quadratic', source: latex`x^2-5x+6=0`, keywords: 'quadratic polynomial solve parabola'},
+      {id: 'quadratic_formula', source: latex`x=\frac{-b+\sqrt{b^2-4ac}}{2a}`, keywords: 'discriminant quadratic formula'},
+      {id: 'cubic', source: latex`x^3-3x+1=0`, keywords: 'sturm cubic polynomial roots'},
+      {id: 'difference_squares', source: latex`(x+y)(x-y)`, keywords: 'expand factor square'},
+    ],
+    functions: [
+      {id: 'sine', source: latex`\sin(x)`, keywords: 'sin trigonometry'},
+      {id: 'cosine', source: latex`\cos(x)`, keywords: 'cos trigonometry'},
+      {id: 'exponential', source: latex`\exp(x)`, keywords: 'exp Euler'},
+      {id: 'natural_log', source: latex`\ln(x)`, keywords: 'ln log logarithm'},
+      {id: 'square_root', source: latex`\sqrt{x}`, keywords: 'sqrt radical'},
+      {id: 'absolute_value', source: latex`\left|x\right|`, keywords: 'abs modulus'},
+      {id: 'floor', source: latex`\lfloor x\rfloor`, keywords: 'floor rounding'},
+      {id: 'ceiling', source: latex`\lceil x\rceil`, keywords: 'ceil ceiling rounding'},
+      {id: 'dilogarithm', source: latex`\operatorname{Li}_{2}(x)`, keywords: 'dilog dilogarithm polylog Li2 Li₂'},
+      {id: 'saddle', source: latex`z=x^2-y^2`, keywords: '3D saddle hyperbolic paraboloid surface'},
+    ],
+    calculus: [
+      {id: 'derivative', source: latex`\frac{d}{dx}(x^3-2x)`, keywords: 'derivative differentiation'},
+      {id: 'partial_derivative', source: latex`\frac{\partial}{\partial x}(x^2y)`, keywords: 'gradient partial derivative'},
+      {id: 'definite_integral', source: latex`\int_0^1 x^2\,dx`, keywords: 'definite integral calculus'},
+      {id: 'indefinite_integral', source: latex`\int (2x+1)\,dx`, keywords: 'indefinite antiderivative primitive'},
+      {id: 'log_integral', source: latex`\int_0^1\frac{1}{2x+1}\,dx`, keywords: 'rational integral logarithm'},
+      {id: 'finite_sum', source: latex`\sum_{n=1}^{10}{n^2}`, keywords: 'sum series sigma'},
+      {id: 'finite_product', source: latex`\prod_{n=1}^{5}{n}`, keywords: 'product factorial'},
+    ],
+    linear_algebra: [
+      {id: 'matrix', source: latex`\begin{bmatrix}1&2\\3&4\end{bmatrix}`, keywords: 'matrix entries'},
+      {id: 'determinant', source: latex`\det\left(\begin{bmatrix}1&2\\3&4\end{bmatrix}\right)`, keywords: 'det determinant'},
+      {id: 'matrix_inverse', source: latex`\left(\begin{bmatrix}1&2\\3&4\end{bmatrix}\right)^{-1}`, keywords: 'inverse matrix'},
+      {id: 'matrix_trace', source: latex`\trace\left(\begin{bmatrix}1&2\\3&4\end{bmatrix}\right)`, keywords: 'trace matrix'},
+      {id: 'matrix_rank', source: latex`\rank\left(\begin{bmatrix}1&2\\2&4\end{bmatrix}\right)`, keywords: 'rank matrix'},
+      {id: 'identity', source: latex`\identity(3)`, keywords: 'identity matrix unit'},
+      {id: 'transpose', source: latex`\left(\begin{bmatrix}1&2&3\\4&5&6\end{bmatrix}\right)^T`, keywords: 'transpose matrix'},
+      {id: 'dot_product', source: latex`\scalarproduct{1,2,3}{4,5,6}`, keywords: 'dot scalar inner product vector'},
+      {id: 'cross_product', source: latex`\vectorproduct{1,0,0}{0,1,0}`, keywords: 'cross vector product'},
+    ],
+    statistics: [
+      {id: 'mean', source: latex`\frac{x_1+x_2+x_3}{3}`, keywords: 'mean average arithmetic'},
+      {id: 'normal_density', source: latex`\frac{\exp\left(-\frac{(x-\mu)^2}{2\sigma^2}\right)}{\sigma\sqrt{2\pi}}`, keywords: 'normal gaussian distribution pdf'},
+      {id: 'exponential_density', source: latex`\lambda\exp(-\lambda x)`, keywords: 'probability exponential distribution density'},
+    ],
+  },
+  physics: {
+    mechanics: [
+      {id: 'newton', source: latex`F=ma`, keywords: 'Newton second law force mass acceleration'},
+      {id: 'momentum', source: latex`p=mv`, keywords: 'momentum mass velocity'},
+      {id: 'kinetic_energy', source: latex`K=\frac{mv^2}{2}`, keywords: 'kinetic energy'},
+      {id: 'gravitational_energy', source: latex`U=mgh`, keywords: 'gravitational potential energy height'},
+      {id: 'universal_gravitation', source: latex`F=\frac{Gm_1m_2}{r^2}`, keywords: 'gravity Newton gravitation magnitude'},
+      {id: 'uniform_acceleration', source: latex`x=x_0+v_0t+\frac{at^2}{2}`, keywords: 'motion kinematics position uniform acceleration'},
+      {id: 'hooke', source: latex`F=-kx`, keywords: 'Hooke spring force'},
+      {id: 'harmonic_oscillator', source: latex`x=A\cos(\omega t+\theta)`, keywords: 'harmonic oscillator spring phase'},
+      {id: 'pendulum_period', source: latex`T=2\pi\sqrt{\frac{L}{g}}`, keywords: 'pendulum small angle period'},
+    ],
+    waves_optics: [
+      {id: 'wave_speed', source: latex`v=f\lambda`, keywords: 'wave speed frequency wavelength'},
+      {id: 'traveling_wave', source: latex`y=A\cos(kx-\omega t+\theta)`, keywords: 'traveling plane wave phase'},
+      {id: 'angular_frequency', source: latex`\omega=2\pi f`, keywords: 'angular frequency'},
+      {id: 'snell', source: latex`n_1\sin(\theta_1)=n_2\sin(\theta_2)`, keywords: 'Snell refraction optics'},
+      {id: 'thin_lens', source: latex`\frac{1}{f}=\frac{1}{d_o}+\frac{1}{d_i}`, keywords: 'lens focal length imaging'},
+    ],
+    electricity: [
+      {id: 'ohm', source: latex`V=IR`, keywords: 'Ohm voltage current resistance'},
+      {id: 'electric_power', source: latex`P=VI`, keywords: 'electric circuit power'},
+      {id: 'coulomb', source: latex`F=\frac{k\left|q_1q_2\right|}{r^2}`, keywords: 'Coulomb electrostatic force magnitude'},
+      {id: 'capacitor_energy', source: latex`U=\frac{CV^2}{2}`, keywords: 'capacitor energy charge'},
+      {id: 'parallel_resistance', source: latex`R=\frac{R_1R_2}{R_1+R_2}`, keywords: 'parallel resistor circuit'},
+      {id: 'rc_discharge', source: latex`V=V_0\exp\left(-\frac{t}{RC}\right)`, keywords: 'RC discharge capacitor'},
+    ],
+    thermodynamics: [
+      {id: 'ideal_gas', source: latex`P=\frac{nRT}{V}`, keywords: 'ideal gas pressure volume temperature'},
+      {id: 'sensible_heat', source: latex`Q=mc(T_2-T_1)`, keywords: 'heat capacity temperature'},
+      {id: 'carnot', source: latex`e=1-\frac{T_c}{T_h}`, keywords: 'Carnot thermal engine efficiency'},
+      {id: 'stefan_boltzmann', source: latex`P=\sigma A T^4`, keywords: 'Stefan Boltzmann blackbody radiation'},
+    ],
+    modern_physics: [
+      {id: 'rest_energy', source: latex`E=mc^2`, keywords: 'Einstein special relativity mass rest energy'},
+      {id: 'lorentz_factor', source: latex`\gamma=\frac{1}{\sqrt{1-\frac{v^2}{c^2}}}`, keywords: 'Lorentz relativistic gamma'},
+      {id: 'photon_energy', source: latex`E=hf`, keywords: 'Planck photon quantum frequency'},
+      {id: 'de_broglie', source: latex`\lambda=\frac{h}{p}`, keywords: 'de Broglie matter wave quantum wavelength'},
+      {id: 'radioactive_decay', source: latex`N=N_0\exp(-\lambda t)`, keywords: 'radioactive nuclear decay half life'},
+      {id: 'half_life', source: latex`T_h=\frac{\ln(2)}{\lambda}`, keywords: 'half life nuclear decay'},
+    ],
+  },
+};

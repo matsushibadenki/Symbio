@@ -298,7 +298,9 @@ pub fn simplify(g: &mut Graph, root: Id, a: &Assumptions) -> Result<Id> {
                     }
                     ("sin", Node::Constant(s)) if s == "pi" => g.number(0)?,
                     ("cos", Node::Constant(s)) if s == "pi" => g.number(-1)?,
-                    ("sin", _) if g.value(v).is_some_and(|v| v.is_zero()) => g.number(0)?,
+                    ("sin" | "dilog", _) if g.value(v).is_some_and(|v| v.is_zero()) => {
+                        g.number(0)?
+                    }
                     ("cos" | "exp", _) if g.value(v).is_some_and(|v| v.is_zero()) => g.number(1)?,
                     ("floor", _) if g.value(v).is_some() => g.rat(g.value(v).unwrap().floor())?,
                     ("ceil", _) if g.value(v).is_some() => g.rat(g.value(v).unwrap().ceil())?,

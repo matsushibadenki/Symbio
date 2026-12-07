@@ -248,6 +248,7 @@ impl Graph {
                 Node::Call(f, _)
                     if ![
                         "sin",
+                        "dilog",
                         "cos",
                         "exp",
                         "log",
@@ -551,6 +552,7 @@ impl Graph {
             Node::Call(name, a) => {
                 let a = f(*a, 0)?;
                 match name.as_str() {
+                    "dilog" => dilog_math(&a),
                     "sqrt" => format!("<msqrt>{a}</msqrt>"),
                     "abs" => format!("<mrow><mo>|</mo>{a}<mo>|</mo></mrow>"),
                     "transpose" => format!("<msup>{a}<mi mathvariant=\"normal\">T</mi></msup>"),
@@ -884,6 +886,7 @@ impl Graph {
                 let a = f(*a)?;
                 if math {
                     match name.as_str() {
+                        "dilog" => dilog_math(&a),
                         "sqrt" => format!("<msqrt>{a}</msqrt>"),
                         "abs" => format!("<mrow><mo>|</mo>{a}<mo>|</mo></mrow>"),
                         "transpose" => format!("<msup>{a}<mi mathvariant=\"normal\">T</mi></msup>"),
@@ -1164,6 +1167,7 @@ impl Node {
                 at(*a).powf(at(*b))
             }
             Node::Call(f, a) => match f.as_str() {
+                "dilog" => crate::dilog::evaluate(at(*a))?,
                 "sin" => at(*a).sin(),
                 "cos" => at(*a).cos(),
                 "exp" => at(*a).exp(),
@@ -1185,6 +1189,12 @@ impl Node {
         }
         Ok(v)
     }
+}
+
+fn dilog_math(argument: &str) -> String {
+    format!(
+        r#"<mrow><msub><mi mathvariant="normal">Li</mi><mn>2</mn></msub><mo>&#x2061;</mo><mo>(</mo>{argument}<mo>)</mo></mrow>"#
+    )
 }
 
 pub fn symbol_math(s: &str) -> String {

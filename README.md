@@ -77,7 +77,9 @@ The toolbar supports English, Japanese and Simplified Chinese. Expression mode r
 - **Right:** Inspect SEG nodes referenced by inputs and outputs, together with operation history. History records the human/AI actor, branch, revision and engine. Example results are also computed in Rust.
 - Drag panel tabs to join a tab group at the center, split along an edge, or float outside the workspace as a native window. The placement menu offers the same operations. Closing a floating window returns its panel to the dock.
 - Resize splitters by dragging or using arrow keys. Language, layout and window placement are persisted.
-- The plot icon opens a separate wgpu window. Rust evaluates the expression at 1,024 points over `x ∈ [-5,5]`, retaining samples and rendering data in Rust/GPU memory. Only the variable `x` is supported. Undefined samples are omitted; error bounds and continuity are not certified.
+- The plot and surface buttons open the same dockable **Graphs** tab. Choose **2D** for a real curve in x (including `y = f(x)`) or **3D** for a surface. The playback bar sweeps the selected x range over eight seconds. Play, pause or scrub to inspect the growing curve or surface at a fixed scale. The 2D readout reports the sampled y value and shows a dash for a missing sample. Rust retains the 1,024 curve samples or the surface mesh and wgpu renders the sweep locally.
+
+For the dilogarithm, enter `dilog(x)` in Expression mode or `\operatorname{Li}_{2}(x)` in LaTeX mode. Both display as Li₂(x). Use **Numeric evaluation** or the plot icon for real arguments up to and including 1. Samples with arguments above 1 fall outside the real-valued plot. See [DLMF §25.12(i)](https://dlmf.nist.gov/25.12.i).
 - The JSON icon displays the complete document for inspection and selection. Choose a document path through the CLI or startup arguments.
 
 Use the new-document icon immediately left of the folder icon, or **⌘/Ctrl+N**, to start an empty, untitled document without sample equations or assumptions. Its first Save opens a location picker; creating it never overwrites the previous file. New and Open retain existing documents, including their unsaved changes. Untitled documents are held in memory and are not restored after quitting.
@@ -105,6 +107,10 @@ Open the pencil on a cell to edit its source, then use the keyboard icon below t
 The research-note keyboard also preserves templates from the supplied `mathkeyboard.html` in its **Notation** tab, including fractions, integrals, limits, sums and sets. The computational palette contains supported syntax; unsupported reference notation produces an explicit error. Fill every `□` before computing.
 
 Select **LaTeX** input mode to parse supported notation into SEG in Rust and preview it as MathML. Apply the source with the checkmark, or directly invoke a mathematical operation. In a research note, use the preview icon to render LaTeX and **+** to create a separate computational cell while retaining the note. No connection to the original website or MathJax is required. Input Undo/Redo is independent of document history and retains the most recent 32 edits.
+
+### Formula snippets
+
+Open **Snippets** from the notebook toolbar. Browse **Mathematics** or **Physics**, or search within the selected subject by formula name or notation such as `Li2`. Select an entry to preview its typeset form, then choose **Add to notebook** to create an editable LaTeX cell. Physical quantities remain variables. Set their values, dimensions and domains in the notebook for your calculation.
 
 ### Supported LaTeX
 
@@ -153,7 +159,7 @@ Cell IDs remain stable. SEG node IDs can change during collection and must be in
 
 ## 3D surfaces in the central workspace
 
-The default workspace has three columns: Objects on the left, a wide Notebook / 3D tab group in the center, and Structure & history on the right. Notebook is initially selected. Both central panels can still be split, docked or floated independently. Use **Reset workspace** to apply this default to an existing saved layout. Select a cell from its menu, use a cell's cube button, or press **+** to add an `sin(a·x) cos(y)` example. Expression / LaTeX definitions and resolved cell references use the same SEG as computation. Scalar expressions are shown as `z = f(x, y)`; explicit equations such as `z=x^2-y^2` are also accepted.
+The default workspace has three columns: Objects on the left, a wide Notebook / Graphs tab group in the center, and Structure & history on the right. Notebook is initially selected. Both central panels can still be split, docked or floated independently. Use **Reset workspace** to apply this default to an existing saved layout. Select a cell from its menu, use a cell's cube button, or press **+** to add an `sin(a·x) cos(y)` example. Expression / LaTeX definitions and resolved cell references use the same SEG as computation. Scalar expressions are shown as `z = f(x, y)`; explicit equations such as `z=x^2-y^2` are also accepted.
 
 For a surface such as `z=a(x^2-y^2)`, open **Surface parameters** in the 3D toolbar. Each free scalar besides x and y starts at 1 and has a slider from −5 to 5 in steps of 0.01. The same symbol controls all selected comparison surfaces. The status bar indicates when Rust is resampling the view. Dragging is a preview. **Apply values to [cell name]** records an exact decimal substitution in the primary notebook cell and preserves its authored formula. Undo restores the previous calculation. Switching documents or branches resets the preview values.
 
@@ -238,7 +244,7 @@ Existing files are never overwritten. See the [supported subset and context enve
 
 ## Compare 3D surfaces
 
-In the central **3D** tab, choose the primary cell, then use the layers icon to add up to three comparison cells from the current branch. Colored legend entries identify each cell; use their close buttons or uncheck a cell to remove it. The popover closes on Escape or an outside click.
+In **Graphs → 3D**, choose the primary cell, then use the layers icon to add up to three comparison cells from the current branch. Colored legend entries identify each cell; use their close buttons or uncheck a cell to remove it. The popover closes on Escape or an outside click.
 
 All surfaces use the same x/y ranges and one shared z scale, including constant planes at different heights. Each layer reports its own errors, valid/omitted samples and height extent; a failed layer does not hide valid ones. The footer shows valid/selected surface counts. Legend tooltips show per-layer extents and sampling information. Surfaces are opaque, so rotate the view or remove a layer to inspect occluded geometry.
 

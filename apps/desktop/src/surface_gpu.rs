@@ -20,6 +20,7 @@ pub struct Gpu {
     targets: BTreeMap<String, Target>,
     triangles: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+    rulers: wgpu::RenderPipeline,
     camera: wgpu::Buffer,
     bind: wgpu::BindGroup,
     mesh: Option<wgpu::Buffer>,
@@ -85,7 +86,7 @@ impl Gpu {
         }
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("3D camera"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -93,7 +94,7 @@ impl Gpu {
             label: None,
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -162,11 +163,13 @@ impl Gpu {
         };
         let triangles = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs");
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "line");
+        let rulers = pipeline(wgpu::PrimitiveTopology::LineList, "ruler");
         Ok(Self {
             device,
             queue,
             targets,
             triangles,
+            rulers,
             lines,
             camera,
             bind,
@@ -218,6 +221,7 @@ impl Gpu {
         region: Option<[u32; 4]>,
         matrix: &[[f32; 4]; 4],
         wire: bool,
+        cutoff: f32,
     ) -> Result<(), String> {
         if size.contains(&0)
             || size
@@ -263,6 +267,8 @@ impl Gpu {
         let view = frame.texture.create_view(&Default::default());
         self.queue
             .write_buffer(&self.camera, 0, bytemuck::cast_slice(matrix));
+        self.queue
+            .write_buffer(&self.camera, 64, bytemuck::bytes_of(&cutoff));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -312,7 +318,7 @@ impl Gpu {
                     && self.axis_count > 0
                     && let Some(axes) = &self.axes
                 {
-                    pass.set_pipeline(&self.lines);
+                    pass.set_pipeline(&self.rulers);
                     pass.set_vertex_buffer(0, axes.slice(..));
                     pass.draw(0..self.axis_count, 0..1);
                 }

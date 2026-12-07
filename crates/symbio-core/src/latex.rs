@@ -2,7 +2,7 @@
 //! All accepted notation constructs the same immutable SEG as the expression parser.
 use crate::{
     Error, Result,
-    graph::{Graph, Id, Node, VectorOperand},
+    graph::{Graph, Id, Node, Rational, VectorOperand},
     parser,
 };
 use serde::Serialize;
@@ -158,6 +158,12 @@ pub fn parse(graph: &mut Graph, source: &str) -> Result<Id> {
                         } else {
                             Token::Symbol(name)
                         }
+                    }
+                    "operatorname" | "mathrm"
+                        if chars.get(i..i + 4) == Some(&['{', 'L', 'i', '}']) =>
+                    {
+                        i += 4;
+                        Token::Command("dilog".into())
                     }
                     "mathrm" => {
                         if chars.get(i..i + 3) == Some(&['{', 'd', '}']) {
@@ -474,6 +480,20 @@ impl Parser<'_> {
                     self.graph
                         .intern(Node::MatrixSelector([row, column, matrix]))
                 }
+                "dilog" => {
+                    self.expect(Token::Op('_'))?;
+                    let order = self.exponent(depth)?;
+                    if self.graph.value(order) != Some(Rational::from_integer(2.into())) {
+                        return Err(Error::Unsupported("only polylogarithm order 2".into()));
+                    }
+                    if !matches!(self.peek(), Token::Op('(' | '{'))
+                        && self.peek() != &Token::Command("left".into())
+                    {
+                        return Err(Error::Parse(self.pos));
+                    }
+                    let argument = self.atom(depth + 1)?;
+                    self.graph.intern(Node::Call(s, argument))
+                }
                 "sqrt" => {
                     let a = self.group(depth)?;
                     self.graph.intern(Node::Call("sqrt".into(), a))
@@ -754,7 +774,7 @@ fn expression_source(g: &Graph, id: Id, depth: usize) -> Result<String> {
         Node::Number(n) | Node::Symbol(n) => n.clone(),
         Node::Reference(name) => format!("@{name}"),
         Node::Call(name, a)
-            if ["sin", "cos", "exp", "log", "abs", "sqrt"].contains(&name.as_str()) =>
+            if ["sin", "cos", "exp", "log", "abs", "sqrt", "dilog"].contains(&name.as_str()) =>
         {
             format!("{name}({})", child(*a)?)
         }
@@ -965,6 +985,7 @@ fn tex(g: &Graph, id: Id, depth: usize) -> Result<String> {
                 .join(",")
         ),
         Node::Call(name, a) => match name.as_str() {
+            "dilog" => format!(r"\operatorname{{Li}}_{{2}}\left({}\right)", f(*a)?),
             "sqrt" => format!(r"\sqrt{{{}}}", f(*a)?),
             "abs" => format!(r"\left|{}\right|", f(*a)?),
             "transpose" => format!(r"\left({}\right)^{{T}}", f(*a)?),

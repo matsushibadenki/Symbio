@@ -1,294 +1,109 @@
-//! Rust-owned sample data, retained ThreeX Scene and wgpu surface; no frame IPC.
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+//! Planar curve samples for the shared native graph viewport.
+use super::surface_gpu::Vertex;
+use crate::plot_trace::SAMPLE_COUNT;
+use std::collections::BTreeMap;
+use symbio_core::{
+    Assumption,
+    graph::{Graph, Id, Node},
 };
-use tauri::Manager;
-use threex_renderer::native::{AcquireFailure, SurfaceBackend, WgpuSurface};
-#[derive(Default)]
-pub struct Plot {
-    target: Mutex<Option<Target>>,
-    busy: AtomicBool,
+
+pub(crate) struct Curve {
+    pub values: Vec<Option<f64>>,
+    pub heights: [f64; 2],
+    pub vertices: Vec<Vertex>,
 }
-struct Target {
-    scene: threex_core::Scene,
-    backend: WgpuSurface,
-    y_extent: f32,
+pub(crate) fn abscissa(range: [f64; 2], index: usize) -> f64 {
+    range[0] + (range[1] - range[0]) * index as f64 / (SAMPLE_COUNT - 1) as f64
 }
-struct Guard<'a>(&'a AtomicBool);
-impl Drop for Guard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-fn point(bytes: &mut Vec<u8>, id: u32, position: [f32; 3], scale: [f32; 3], color: [f32; 3]) {
-    let mut record = [0u8; 64];
-    record[..4].copy_from_slice(&1u32.to_le_bytes());
-    record[4..8].copy_from_slice(&id.to_le_bytes());
-    let values = [
-        position[0],
-        position[1],
-        position[2],
-        0.,
-        0.,
-        0.,
-        scale[0],
-        scale[1],
-        scale[2],
-        color[0],
-        color[1],
-        color[2],
-    ];
-    for (i, value) in values.into_iter().enumerate() {
-        record[8 + i * 4..12 + i * 4].copy_from_slice(&value.to_le_bytes());
-    }
-    record[56..60].copy_from_slice(&3u32.to_le_bytes());
-    bytes.extend(record);
-    record[..4].copy_from_slice(&2u32.to_le_bytes());
-    bytes.extend(record);
-}
-#[tauri::command]
-pub async fn show_plot(
-    webview: tauri::Webview,
-    id: u64,
-    generation: u64,
-) -> Result<(), super::UiError> {
-    super::authorize(&webview)?;
-    let app = webview.app_handle().clone();
-    let file_operation = app.state::<super::files::FileOperation>();
-    let _file_guard = file_operation.acquire()?;
-    let plot = app.state::<Plot>();
-    if plot.busy.swap(true, Ordering::AcqRel) {
-        return Err(super::error("panel_busy"));
-    }
-    let _guard = Guard(&plot.busy);
-    let (graph, root, name, assumptions) = {
-        let state = app.state::<super::Shared>();
-        let session = state.0.lock().map_err(|_| super::error("internal_error"))?;
-        session.check_generation(generation)?;
-        let p = session.core.project();
-        let c = p
-            .current()
-            .cells
-            .iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| super::error("invalid_project"))?;
-        (
-            p.graph.clone(),
-            c.resolved_root.unwrap_or(c.root),
-            c.name.clone(),
-            p.current().assumptions.clone(),
-        )
+pub(crate) fn sample(
+    graph: &Graph,
+    root: Id,
+    assumptions: &BTreeMap<String, Assumption>,
+    range: [f64; 2],
+) -> Result<Curve, &'static str> {
+    let root = match graph.nodes[root] {
+        Node::Equation(_, rhs) if graph.dependent_symbol(root).as_deref() == Some("y") => rhs,
+        _ => root,
     };
-    let symbols = graph.symbols(root);
-    if symbols.iter().any(|s| s != "x") {
-        return Err(super::error("plot_variable"));
+    if graph.symbols(root).iter().any(|s| s != "x") {
+        return Err("plot_variable");
     }
-    let samples = tauri::async_runtime::spawn_blocking(move || {
-        let mut samples = vec![];
-        for i in 0..1024 {
-            let x = -5. + 10. * i as f64 / 1023.;
+    let mut sampler = graph.numeric_sampler(root).map_err(|_| "domain_error")?;
+    let mut bindings = BTreeMap::from([("x".to_owned(), 0.)]);
+    let values: Vec<_> = (0..SAMPLE_COUNT)
+        .map(|i| {
+            let x = abscissa(range, i);
             if assumptions
                 .get("x")
                 .is_some_and(|a| !a.accepts_real_sample(x))
             {
-                continue;
+                return None;
             }
-            if let Ok(y) = graph.numeric(root, &BTreeMap::from([("x".into(), x)]))
-                && y.abs() < 1e12
-            {
-                samples.push([x as f32, y as f32]);
-            }
+            *bindings.get_mut("x").unwrap() = x;
+            sampler.evaluate(&bindings).ok().filter(|y| y.abs() < 1e12)
+        })
+        .collect();
+    let extent = values
+        .iter()
+        .flatten()
+        .map(|y| y.abs())
+        .reduce(f64::max)
+        .ok_or("domain_error")?
+        .max(1.)
+        * 1.1;
+    let mut vertices = Vec::new();
+    for (i, y) in values.iter().enumerate() {
+        let Some(y) = y else { continue };
+        let x = abscissa([-2., 2.], i) as f32;
+        let y = (y / extent) as f32;
+        // Each sample is independent, so no line bridges missing or singular values.
+        for (dx, dy) in [
+            (-0.003, -0.004),
+            (0.003, -0.004),
+            (0.003, 0.004),
+            (-0.003, -0.004),
+            (0.003, 0.004),
+            (-0.003, 0.004),
+        ] {
+            vertices.push(Vertex {
+                position: [x + dx, y + dy, 0.4],
+                color: [0.015, 0.25, 0.28],
+            });
         }
-        samples
+    }
+    Ok(Curve {
+        values,
+        heights: [-extent, extent],
+        vertices,
     })
-    .await
-    .map_err(|_| super::error("internal_error"))?;
-    if samples.is_empty() {
-        return Err(super::error("domain_error"));
-    }
-    let extent = samples.iter().map(|p| p[1].abs()).fold(1f32, f32::max) * 1.1;
-    let mut bytes = vec![];
-    point(
-        &mut bytes,
-        1,
-        [0., 0., 0.],
-        [10.5, extent * 0.008, 0.02],
-        [0.55; 3],
-    );
-    point(
-        &mut bytes,
-        2,
-        [0., 0., 0.],
-        [0.035, extent * 2., 0.02],
-        [0.55; 3],
-    );
-    for (i, p) in samples.iter().enumerate() {
-        point(
-            &mut bytes,
-            i as u32 + 3,
-            [p[0], p[1], 0.02],
-            [0.024, extent * 0.006, 0.015],
-            [0.25, 0.78, 0.68],
-        );
-    }
-    let mut scene = threex_core::Scene::default();
-    scene
-        .apply(&bytes)
-        .map_err(|_| super::error("internal_error"))?;
-    let title = format!(
-        "Symbio · {name}(x) · x ∈ [−5, 5] · y ∈ [−{extent:.3}, {extent:.3}] · {} samples / float64",
-        samples.len()
-    );
-    let needs_init = plot
-        .target
-        .lock()
-        .map_err(|_| super::error("internal_error"))?
-        .is_none();
-    let handle = app.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let result: Result<Option<(wgpu::Instance, wgpu::Surface<'static>)>, super::UiError> =
-            (|| {
-                let window = if let Some(w) = handle.get_window("plot") {
-                    w
-                } else {
-                    super::workspace::build_host(
-                        &handle,
-                        "plot",
-                        &title,
-                        [900., 600.],
-                        [400., 300.],
-                    )
-                    .map_err(|_| super::error("panel_error"))?
-                };
-                window
-                    .set_title(&title)
-                    .map_err(|_| super::error("panel_error"))?;
-                window.show().map_err(|_| super::error("panel_error"))?;
-                // Metal's CAMetalLayer must be created on AppKit's main thread.
-                if needs_init {
-                    let instance = wgpu::Instance::default();
-                    let surface = instance
-                        .create_surface(Arc::new(window))
-                        .map_err(|_| super::error("gpu_unavailable"))?;
-                    Ok(Some((instance, surface)))
-                } else {
-                    Ok(None)
-                }
-            })();
-        let _ = tx.send(result);
-    })
-    .map_err(|_| super::error("panel_error"))?;
-    let prepared = tauri::async_runtime::spawn_blocking(move || rx.recv())
-        .await
-        .map_err(|_| super::error("internal_error"))?
-        .map_err(|_| super::error("internal_error"))??;
-    if let Some((instance, surface)) = prepared {
-        let backend = WgpuSurface::prepare(&instance, surface)
-            .await
-            .map_err(|_| super::error("gpu_unavailable"))?;
-        *plot
-            .target
-            .lock()
-            .map_err(|_| super::error("internal_error"))? = Some(Target {
-            scene,
-            backend,
-            y_extent: extent,
-        });
-    } else {
-        let mut target = plot
-            .target
-            .lock()
-            .map_err(|_| super::error("internal_error"))?;
-        if let Some(t) = target.as_mut() {
-            t.scene = scene;
-            t.y_extent = extent;
-        }
-    }
-    let redraw = app.clone();
-    app.run_on_main_thread(move || draw(&redraw))
-        .map_err(|_| super::error("panel_error"))?;
-    Ok(())
 }
-pub fn draw(app: &tauri::AppHandle) {
-    let Some(window) = app.get_window("plot") else {
-        return;
+pub(crate) fn axes(range: [f64; 2]) -> Vec<Vertex> {
+    let vertex = |x, y| Vertex {
+        position: [x, y, 0.6],
+        color: [0.27, 0.36, 0.37],
     };
-    if !window.is_visible().unwrap_or(false) {
-        return;
+    let mut axes = vec![vertex(-2., 0.), vertex(2., 0.)];
+    if range[0] <= 0. && range[1] >= 0. {
+        let x = (-2. - 4. * range[0] / (range[1] - range[0])) as f32;
+        axes.extend([vertex(x, -1.), vertex(x, 1.)]);
     }
-    let Ok(size) = window.inner_size() else {
-        return;
-    };
-    if size.width == 0 || size.height == 0 {
-        return;
-    }
-    let state = app.state::<Plot>();
-    let Ok(mut lock) = state.target.lock() else {
-        return;
-    };
-    let Some(target) = lock.as_mut() else { return };
-    if target.backend.configure(size.width, size.height).is_err() {
-        return;
-    }
-    let y = target.y_extent;
-    let matrix = [
-        1. / 5.5,
-        0.,
-        0.,
-        0.,
-        0.,
-        1. / y,
-        0.,
-        0.,
-        0.,
-        0.,
-        -0.1,
-        0.,
-        0.,
-        0.,
-        0.5,
-        1.,
-    ];
-    for attempt in 0..2 {
-        match target.backend.draw(&target.scene, &matrix) {
-            Ok(()) => break,
-            Err(AcquireFailure::Lost | AcquireFailure::Outdated) if attempt == 0 => {
-                let _ = target.backend.configure(size.width, size.height);
-            }
-            Err(e) => {
-                eprintln!("Symbio plot: {e:?}");
-                break;
-            }
-        }
-    }
-}
-pub fn event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    match event {
-        tauri::WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            let _ = window.hide();
-        }
-        tauri::WindowEvent::Resized(_)
-        | tauri::WindowEvent::Focused(true)
-        | tauri::WindowEvent::ScaleFactorChanged { .. } => draw(window.app_handle()),
-        _ => {}
-    }
+    axes
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn samples_create_visible_instances() {
-        let mut bytes = vec![];
-        super::point(&mut bytes, 1, [1., 2., 0.], [0.02; 3], [0.2, 0.8, 0.7]);
-        let mut scene = threex_core::Scene::default();
-        scene.apply(&bytes).unwrap();
-        assert_eq!(scene.instances().len(), 1);
-        assert_eq!(scene.instances()[0].model[3], [1., 2., 0., 1.]);
+    fn docked_curve_accepts_y_equations_and_keeps_undefined_samples() {
+        let mut graph = Graph::default();
+        let root = symbio_core::parser::parse(&mut graph, "y=dilog(x)").unwrap();
+        let curve = sample(&graph, root, &BTreeMap::new(), [-5., 5.]).unwrap();
+        assert_eq!(curve.values.len(), SAMPLE_COUNT);
+        assert_eq!(curve.values.iter().flatten().count(), 614);
+        assert_eq!(curve.vertices.len(), 6 * 614);
+        assert!(curve.values.last().unwrap().is_none());
+        assert_eq!(abscissa([-5., 5.], 0), -5.);
+        assert_eq!(abscissa([-5., 5.], SAMPLE_COUNT - 1), 5.);
     }
 }

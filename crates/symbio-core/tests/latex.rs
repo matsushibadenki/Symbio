@@ -213,3 +213,45 @@ fn latex_format_roundtrips_and_legacy_documents_load() {
     tampered["branches"]["main"]["cells"][0]["source_format"] = "expression".into();
     assert!(AppCore::new(serde_json::from_value(tampered).unwrap()).is_err());
 }
+
+#[test]
+fn dilogarithm_renders_and_evaluates_on_the_real_branch() {
+    let mut graph = Graph::default();
+    let root = parser::parse(&mut graph, "dilog(x)").unwrap();
+    for source in [r"\operatorname{Li}_{2}(x)", r"\mathrm{Li}_2\left(x\right)"] {
+        assert_eq!(latex::parse(&mut graph, source).unwrap(), root);
+    }
+    let latex_source = latex::source_from_graph(&graph, root).unwrap();
+    assert_eq!(latex::parse(&mut graph, &latex_source).unwrap(), root);
+    assert!(
+        graph
+            .mathml(root)
+            .contains(r#"<msub><mi mathvariant="normal">Li</mi><mn>2</mn></msub>"#)
+    );
+    assert!(latex::parse(&mut graph, r"\operatorname{Li}_3(x)").is_err());
+
+    let mut sampler = graph.numeric_sampler(root).unwrap();
+    let pi_squared = std::f64::consts::PI.powi(2);
+    for (x, expected) in [
+        (-2.0, -1.4367463668836809),
+        (-1.0, -pi_squared / 12.0),
+        (0.0, 0.0),
+        (
+            0.5,
+            pi_squared / 12.0 - 0.5 * std::f64::consts::LN_2.powi(2),
+        ),
+        (1.0, pi_squared / 6.0),
+    ] {
+        let actual = sampler
+            .evaluate(&BTreeMap::from([("x".into(), x)]))
+            .unwrap();
+        assert!(
+            (actual - expected).abs() < 4.0 * f64::EPSILON,
+            "x={x}: {actual}"
+        );
+    }
+    assert!(matches!(
+        sampler.evaluate(&BTreeMap::from([("x".into(), 1.01)])),
+        Err(Error::Domain(_))
+    ));
+}

@@ -111,7 +111,7 @@ impl Parser<'_> {
                     return Err(Error::Parse(self.pos));
                 }
                 if self.tokens[self.pos] == Token::Op('(') {
-                    if !["sin", "cos", "exp", "log", "sqrt", "abs"].contains(&s.as_str()) {
+                    if !["sin", "cos", "exp", "log", "sqrt", "abs", "dilog"].contains(&s.as_str()) {
                         return Err(Error::Unsupported(s));
                     }
                     self.pos += 1;

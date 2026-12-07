@@ -4,6 +4,7 @@ mod files;
 mod handwriting;
 mod layout;
 mod plot;
+mod plot_trace;
 mod surface3d;
 mod surface_gpu;
 mod window_placement;
@@ -458,7 +459,6 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(files::FileOperation::default())
-        .manage(plot::Plot::default())
         .manage(surface3d::Surface3d::default())
         .manage(Drafts::default())
         .manage(handwriting::State::default())
@@ -534,7 +534,7 @@ fn main() {
             inspect,
             compare_branches,
             export_document,
-            plot::show_plot,
+            surface3d::graph_playback,
             surface3d::surface_state,
             surface3d::surface_command,
             workspace::workspace_state,
@@ -563,10 +563,6 @@ fn main() {
                 {
                     drafts.remove("dependencies");
                 }
-                return;
-            }
-            if window.label() == "plot" {
-                plot::event(window, event);
                 return;
             }
             if matches!(

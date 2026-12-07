@@ -4,6 +4,7 @@ pub mod cas;
 pub mod collection;
 pub mod comparison;
 pub mod dependencies;
+mod dilog;
 pub mod exchange;
 pub mod graph;
 mod interval;

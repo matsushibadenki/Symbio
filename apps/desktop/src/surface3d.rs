@@ -20,8 +20,26 @@ use symbio_core::{
 };
 use tauri::{Emitter, Manager};
 const STEPS: usize = 64;
+use crate::plot_trace::{Clock, DURATION, SAMPLE_COUNT, index_at};
+use std::time::Instant;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphMode {
+    Curve,
+    #[default]
+    Surface,
+}
+
+#[derive(Default)]
+struct Playback {
+    clock: Clock,
+    values: Vec<Option<f64>>,
+}
 #[derive(Clone, Serialize)]
 pub struct ViewState {
+    pub mode: GraphMode,
+    pub epoch: u64,
     pub cell: Option<u64>,
     pub comparisons: Vec<u64>,
     pub layers: Vec<LayerState>,
@@ -42,6 +60,8 @@ pub struct ViewState {
 impl Default for ViewState {
     fn default() -> Self {
         Self {
+            mode: GraphMode::Surface,
+            epoch: 0,
             cell: None,
             comparisons: vec![],
             layers: vec![],
@@ -75,6 +95,7 @@ pub struct LayerState {
 #[derive(Default)]
 pub struct Surface3d {
     state: Mutex<ViewState>,
+    playback: Mutex<Playback>,
     gpu: Mutex<Option<Gpu>>,
     ticket: AtomicU64,
     worker: Mutex<SamplingQueue>,
@@ -83,6 +104,7 @@ pub struct Surface3d {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Select {
+        mode: Option<GraphMode>,
         id: u64,
     },
     Compare {
@@ -179,7 +201,7 @@ fn apply_command(
             return Err(error("revision_conflict"));
         }
     }
-    let selected = if let Command::Select { id } = &command {
+    let selected = if let Command::Select { id, .. } = &command {
         let shared = app.state::<super::Shared>();
         let s = shared.0.lock().map_err(|_| error("internal_error"))?;
         if !s.core.project().current().cells.iter().any(|c| c.id == *id) {
@@ -208,7 +230,10 @@ fn apply_command(
         }
         let mut s = state.state.lock().map_err(|_| error("internal_error"))?;
         match command {
-            Command::Select { .. } => {
+            Command::Select { mode, .. } => {
+                if let Some(mode) = mode {
+                    s.mode = mode;
+                }
                 s.cell = selected;
                 s.comparisons.retain(|id| Some(*id) != selected);
             }
@@ -734,7 +759,12 @@ fn schedule_sampling(app: &tauri::AppHandle, preview: bool) {
         let inputs: Vec<_> = s
             .cell
             .into_iter()
-            .chain(s.comparisons.iter().copied())
+            .chain(
+                s.comparisons
+                    .iter()
+                    .copied()
+                    .filter(|_| s.mode == GraphMode::Surface),
+            )
             .map(|id| {
                 let cell = p.current().cells.iter().find(|cell| cell.id == id);
                 (
@@ -753,6 +783,11 @@ fn schedule_sampling(app: &tauri::AppHandle, preview: bool) {
             session.generation(),
             &p.active,
         );
+        if s.mode == GraphMode::Curve {
+            s.parameters.clear();
+        }
+        s.epoch = state.ticket.fetch_add(1, Ordering::AcqRel) + 1;
+        *state.playback.lock().unwrap() = Playback::default();
         s.sampling = true;
         if !preview || s.status != "ready" {
             s.status = "working".into();
@@ -766,7 +801,7 @@ fn schedule_sampling(app: &tauri::AppHandle, preview: bool) {
         s.branch.clone_from(&p.active);
         let mut queue = state.worker.lock().unwrap();
         queue.latest = Some(SamplingJob {
-            ticket: state.ticket.fetch_add(1, Ordering::AcqRel) + 1,
+            ticket: s.epoch,
             graph: p.graph.clone(),
             inputs,
             assumptions: p.current().assumptions.clone(),
@@ -793,18 +828,51 @@ fn sample_pending(app: &tauri::AppHandle) {
             job
         };
         let view = job.view;
-        let (result, layers) = sample_group(
-            &job.graph,
-            &job.inputs,
-            &job.assumptions,
-            view.x_range,
-            view.y_range,
-            &view.parameters,
-        );
+        let mut values = Vec::new();
+        let mut curve_error = None;
+        let (result, layers) = if view.mode == GraphMode::Curve {
+            let curve = job
+                .inputs
+                .first()
+                .and_then(|entry| entry.2)
+                .ok_or("surface_empty")
+                .and_then(|root| {
+                    super::plot::sample(&job.graph, root, &job.assumptions, view.x_range)
+                });
+            let mesh = match curve {
+                Ok(curve) => {
+                    values = curve.values;
+                    let samples = values.iter().flatten().count();
+                    Some(Mesh {
+                        triangles: curve.vertices,
+                        lines: vec![],
+                        surface_lines: 0,
+                        samples,
+                        omitted: values.len() - samples,
+                        heights: curve.heights,
+                    })
+                }
+                Err(e) => {
+                    curve_error = Some(e);
+                    None
+                }
+            };
+            (mesh, vec![])
+        } else {
+            sample_group(
+                &job.graph,
+                &job.inputs,
+                &job.assumptions,
+                view.x_range,
+                view.y_range,
+                &view.parameters,
+            )
+        };
         let mut s = state.state.lock().unwrap();
         if state.ticket.load(Ordering::Acquire) != job.ticket {
             continue;
         }
+        state.playback.lock().unwrap().values = values;
         s.sampling = false;
         s.layers = layers;
         let mut gpu = state.gpu.lock().unwrap();
@@ -831,7 +899,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                     .layers
                     .first()
                     .map(|l| l.status.clone())
-                    .unwrap_or_else(|| "surface_empty".into());
+                    .unwrap_or_else(|| curve_error.unwrap_or("surface_empty").into());
                 if let Some(gpu) = gpu.as_mut() {
                     gpu.upload(&[], &[]);
                 }
@@ -869,15 +937,91 @@ impl AxisFrame {
         }
     }
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceAction {
+    Read,
+    Play,
+    Pause,
+    Seek(usize),
+}
+#[derive(Serialize)]
+pub struct Progress {
+    playing: bool,
+    index: usize,
+    elapsed: f64,
+    duration: f64,
+    last: usize,
+    x: f64,
+    y: Option<f64>,
+}
+#[tauri::command]
+pub fn graph_playback(
+    webview: tauri::Webview,
+    epoch: u64,
+    action: TraceAction,
+) -> Result<Progress, UiError> {
+    if webview.label() != "surface" {
+        return Err(error("forbidden"));
+    }
+    let app = webview.app_handle();
+    let state = app.state::<Surface3d>();
+    let view = state.state.lock().map_err(|_| error("internal_error"))?;
+    if epoch != view.epoch || view.sampling || view.status != "ready" {
+        return Err(error("revision_conflict"));
+    }
+    let mut playback = state.playback.lock().map_err(|_| error("internal_error"))?;
+    let now = Instant::now();
+    match action {
+        TraceAction::Read => (),
+        TraceAction::Play => playback.clock.play(now),
+        TraceAction::Pause => playback.clock.pause(now),
+        TraceAction::Seek(i) => playback.clock.seek(i),
+    }
+    if !app
+        .state::<super::workspace::Workspace>()
+        .snapshot()
+        .selected(Panel::Surface)
+    {
+        playback.clock.pause(now);
+    }
+    let elapsed = playback.clock.sample(now);
+    let index = index_at(elapsed);
+    let result = Progress {
+        index,
+        playing: playback.clock.playing(),
+        elapsed: elapsed.as_secs_f64(),
+        duration: DURATION.as_secs_f64(),
+        last: SAMPLE_COUNT - 1,
+        x: super::plot::abscissa(view.x_range, index),
+        y: playback.values.get(index).copied().flatten(),
+    };
+    drop(playback);
+    drop(view);
+    draw_frame(app, true);
+    Ok(result)
+}
 pub fn draw(app: &tauri::AppHandle) {
+    draw_frame(app, false);
+}
+fn draw_frame(app: &tauri::AppHandle, playback_only: bool) {
     let workspace = app.state::<super::workspace::Workspace>();
     let layout = workspace.effective();
     let host = layout.host(Panel::Surface);
     let state = app.state::<Surface3d>();
     let s = state.state.lock().unwrap().clone();
+    let elapsed = state.playback.lock().unwrap().clock.sample(Instant::now());
+    let cutoff = if elapsed == DURATION {
+        3.
+    } else {
+        super::plot::abscissa([-2., 2.], index_at(elapsed)) as f32
+    };
     let mut gpu = state.gpu.lock().unwrap();
     let Some(gpu) = gpu.as_mut() else { return };
     for label in std::iter::once("main").chain(Panel::ALL.map(|p| p.window())) {
+        if playback_only && label != host {
+            continue;
+        }
         let Some(window) = app.get_window(label) else {
             continue;
         };
@@ -908,23 +1052,50 @@ pub fn draw(app: &tauri::AppHandle) {
             None
         };
         let region = rect.and_then(|[x, y, w, h]| {
-            let top = (210. * scale).round() as u32;
-            let bottom = (24. * scale).round() as u32;
+            let top = ((if s.mode == GraphMode::Curve {
+                176.
+            } else {
+                210.
+            }) * scale)
+                .round() as u32;
+            let bottom = (64. * scale).round() as u32;
             (h > top + bottom && w > 0).then(|| [x, y + top, w, h - top - bottom])
         });
         let region = region.filter(|_| s.status == "ready");
         let aspect = region.map_or(1., |r| r[2] as f32 / r[3].max(1) as f32);
-        let matrix = camera(s.orbit, aspect);
-        let axes = s
-            .heights
-            .filter(|_| s.status == "ready" && s.wire && region.is_some())
-            .map(|z| super::axes3d::Axes::build(s.x_range, s.y_range, z, s.orbit[0]));
-        gpu.upload_axes(axes.as_ref().map_or(&[], |a| a.lines.as_slice()));
-        if label == host {
-            let labels = axes.as_ref().map_or_else(Vec::new, |a| a.project(matrix));
-            let _ = app.emit("symbio://surface-axes", AxisFrame::new(&s, labels));
+        let curve = s.mode == GraphMode::Curve;
+        let matrix = if curve {
+            [
+                [0.47, 0., 0., 0.],
+                [0., 0.92, 0., 0.],
+                [0., 0., 1., 0.],
+                [0., 0., 0., 1.],
+            ]
+        } else {
+            camera(s.orbit, aspect)
+        };
+        if !playback_only && label == host {
+            if curve {
+                gpu.upload_axes(&super::plot::axes(s.x_range));
+                let _ = app.emit("symbio://surface-axes", AxisFrame::new(&s, vec![]));
+            } else {
+                let axes = s
+                    .heights
+                    .filter(|_| s.status == "ready" && s.wire && region.is_some())
+                    .map(|z| super::axes3d::Axes::build(s.x_range, s.y_range, z, s.orbit[0]));
+                gpu.upload_axes(axes.as_ref().map_or(&[], |a| a.lines.as_slice()));
+                let labels = axes.as_ref().map_or_else(Vec::new, |a| a.project(matrix));
+                let _ = app.emit("symbio://surface-axes", AxisFrame::new(&s, labels));
+            }
         }
-        if let Err(e) = gpu.draw(label, [size.width, size.height], region, &matrix, s.wire) {
+        if let Err(e) = gpu.draw(
+            label,
+            [size.width, size.height],
+            region,
+            &matrix,
+            s.wire || curve,
+            cutoff,
+        ) {
             eprintln!("Symbio 3D: {e}");
         }
     }

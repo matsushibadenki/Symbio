@@ -283,7 +283,6 @@ fn apply_bounds(app: &tauri::AppHandle) -> Result<(), UiError> {
 fn redraw(app: &tauri::AppHandle) {
     let target = app.clone();
     let _ = app.run_on_main_thread(move || {
-        super::plot::draw(&target);
         super::surface3d::draw(&target);
     });
 }
@@ -339,12 +338,7 @@ pub(crate) fn build_host(
     .min_inner_size(minimum[0], minimum[1])
     .visible(false)
     .focused(false);
-    let host = if label == "main" || label == "plot" {
-        host
-    } else {
-        host.center()
-    }
-    .build()?;
+    let host = if label == "main" { host } else { host.center() }.build()?;
     let shell = host.as_ref();
     if let Err(err) = shell.hide() {
         let _ = host.destroy();
@@ -414,9 +408,9 @@ fn add_view(window: &tauri::Window, label: &str) -> tauri::Result<()> {
 }
 fn panel_title(panel: Panel, locale: &str) -> &'static str {
     match (panel, locale) {
-        (Panel::Surface, "ja") => "Symbio · 3D",
-        (Panel::Surface, "zh-CN") => "Symbio · 3D",
-        (Panel::Surface, _) => "Symbio · 3D",
+        (Panel::Surface, "ja") => "Symbio · グラフ",
+        (Panel::Surface, "zh-CN") => "Symbio · 图形",
+        (Panel::Surface, _) => "Symbio · Graphs",
         (Panel::Objects, "ja") => "Symbio · オブジェクト",
         (Panel::Inspector, "ja") => "Symbio · 構造・履歴",
         (Panel::Notebook, "ja") => "Symbio · ノート",
