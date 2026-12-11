@@ -6,153 +6,13 @@ use std::collections::BTreeMap;
 
 type Affine = [f64; 3]; // x coefficient, y coefficient, constant
 
-struct Reader<'a> {
-    graph: &'a Graph,
-    params: &'a BTreeMap<String, f64>,
-    remaining: usize,
-}
-
-impl Reader<'_> {
-    fn visit(&mut self) -> Option<()> {
-        self.remaining = self.remaining.checked_sub(1)?;
-        Some(())
-    }
-
-    fn affine(&mut self, id: Id) -> Option<Affine> {
-        self.visit()?;
-        let result = match &self.graph.nodes[id] {
-            Node::Symbol(s) if s == "x" => [1., 0., 0.],
-            Node::Symbol(s) if s == "y" => [0., 1., 0.],
-            Node::Symbol(_) | Node::Number(_) | Node::Approximate { .. } | Node::Constant(_) => {
-                [0., 0., self.graph.numeric(id, self.params).ok()?]
-            }
-            Node::Add(a, b) | Node::Sub(a, b) => {
-                let left = self.affine(*a)?;
-                let right = self.affine(*b)?;
-                let sign = if matches!(self.graph.nodes[id], Node::Sub(..)) {
-                    -1.
-                } else {
-                    1.
-                };
-                std::array::from_fn(|i| left[i] + sign * right[i])
-            }
-            Node::Mul(a, b) => {
-                let left = self.affine(*a)?;
-                let right = self.affine(*b)?;
-                if let [0., 0., k] = left {
-                    right.map(|v| v * k)
-                } else if let [0., 0., k] = right {
-                    left.map(|v| v * k)
-                } else {
-                    return None;
-                }
-            }
-            Node::Div(a, b) => {
-                let [0., 0., k] = self.affine(*b)? else {
-                    return None;
-                };
-                self.affine(*a)?.map(|v| v / k)
-            }
-            _ => return None,
-        };
-        result.iter().all(|v| v.is_finite()).then_some(result)
-    }
-
-    fn terms(
-        &mut self,
-        id: Id,
-        weight: f64,
-        squares: &mut Vec<(f64, Affine)>,
-        constant: &mut f64,
-    ) -> Option<()> {
-        self.visit()?;
-        let node = &self.graph.nodes[id];
-        match *node {
-            Node::Add(a, b) | Node::Sub(a, b) => {
-                self.terms(a, weight, squares, constant)?;
-                self.terms(
-                    b,
-                    if matches!(node, Node::Sub(..)) {
-                        -weight
-                    } else {
-                        weight
-                    },
-                    squares,
-                    constant,
-                )
-            }
-            Node::Mul(a, b) if a != b => {
-                if let Some([0., 0., k]) = self.affine(a) {
-                    self.terms(b, weight * k, squares, constant)
-                } else if let Some([0., 0., k]) = self.affine(b) {
-                    self.terms(a, weight * k, squares, constant)
-                } else {
-                    None
-                }
-            }
-            Node::Div(a, b) => {
-                let [0., 0., k] = self.affine(b)? else {
-                    return None;
-                };
-                self.terms(a, weight / k, squares, constant)
-            }
-            _ => {
-                let base = match *node {
-                    Node::Pow(a, b) if self.affine(b) == Some([0., 0., 2.]) => Some(a),
-                    Node::Mul(a, b) if a == b => Some(a),
-                    _ => None,
-                };
-                if let Some(base) = base {
-                    let form = self.affine(base)?;
-                    if let [0., 0., k] = form {
-                        *constant += weight * k * k;
-                    } else if squares.len() < 2 {
-                        squares.push((weight, form));
-                    } else {
-                        return None;
-                    }
-                } else {
-                    let [0., 0., k] = self.affine(id)? else {
-                        return None;
-                    };
-                    *constant += weight * k;
-                }
-                Some(())
-            }
-        }
-    }
-}
+mod quadratic;
 
 struct Conic {
     axes: [(f64, Affine); 2],
     level: f64,
 }
 impl Conic {
-    fn read(graph: &Graph, id: Id, params: &BTreeMap<String, f64>) -> Option<Self> {
-        let mut reader = Reader {
-            graph,
-            params,
-            remaining: 192,
-        };
-        let mut squares = Vec::new();
-        let mut constant = 0.;
-        reader.terms(id, 1., &mut squares, &mut constant)?;
-        let mut axes: [(f64, Affine); 2] = squares.try_into().ok()?;
-        let sign = axes[0].0.signum();
-        for (weight, _) in &mut axes {
-            *weight *= sign;
-        }
-        let level = -constant * sign;
-        let [(_, u), (_, v)] = axes;
-        let det = u[0] * v[1] - u[1] * v[0];
-        (det.is_finite()
-            && det != 0.
-            && level.is_finite()
-            && level >= 0.
-            && axes.iter().all(|(w, _)| w.is_finite() && *w > 0.))
-        .then_some(Self { axes, level })
-    }
-
     fn touches<const N: usize>(&self, points: [[f64; 2]; N]) -> bool {
         let mut lower = 0.;
         let mut upper = 0.;
@@ -247,7 +107,7 @@ pub(super) fn clip(
 ) -> usize {
     let conics: Vec<_> = factors
         .iter()
-        .filter_map(|&id| Conic::read(graph, id, params))
+        .filter_map(|&id| quadratic::read_conic(graph, id, params))
         .collect();
     if conics.is_empty() {
         return 0;

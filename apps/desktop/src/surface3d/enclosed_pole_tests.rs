@@ -24,11 +24,14 @@ fn radial_range(vertices: [[f64; 2]; 3], center: [f64; 2]) -> [f64; 2] {
     [min, max]
 }
 
-#[test]
-fn enclosed_poles_preserve_the_regular_part_of_each_cell() {
+const SQUARES: &str =
+    "y/4+0.00000001/((x+y-0.085)^2+2*(y-0.032)^2-0.000081)+0.00000001/((x+0.113)^2+(y+0.043)^2)";
+const EXPANDED: &str = "y/4+0.00000001/(x^2+2*x*y+3*y^2-0.17*x-0.298*y+0.009192)+0.00000001/(x^2+y^2+0.226*x+0.086*y+0.014618)";
+
+fn pole_mesh(source: &str) -> Mesh {
     let mut graph = Graph::default();
-    let root = symbio_core::parser::parse(&mut graph, SOURCE).unwrap();
-    let mesh = sample(
+    let root = symbio_core::parser::parse(&mut graph, source).unwrap();
+    sample(
         &graph,
         root,
         &BTreeMap::new(),
@@ -36,9 +39,19 @@ fn enclosed_poles_preserve_the_regular_part_of_each_cell() {
         [-5., 5.],
         &BTreeMap::new(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Measurement {
+    bridges: [usize; 2],
+    retained: [f64; 2],
+    covers_center: [bool; 2],
+}
+
+fn measure(mesh: &Mesh, rotated: bool) -> Measurement {
     let step = 10. / ((mesh.samples + mesh.omitted).isqrt() - 1) as f64;
-    let mut bridges = [0; 2];
+    let mut result = Measurement::default();
     for (index, (center, radius)) in [([0.053, 0.032], 0.009), ([-0.113, -0.043], 0.)]
         .into_iter()
         .enumerate()
@@ -63,58 +76,109 @@ fn enclosed_poles_preserve_the_regular_part_of_each_cell() {
                     [p[2][0] - p[0][0], p[2][1] - p[0][1]],
                 )
                 .abs();
-            let [min, max] = radial_range(p, center);
+            let [min, max] = if rotated && index == 0 {
+                radial_range(
+                    p.map(|[x, y]| {
+                        [
+                            (x - center[0]) + (y - center[1]),
+                            std::f64::consts::SQRT_2 * (y - center[1]),
+                        ]
+                    }),
+                    [0., 0.],
+                )
+            } else {
+                radial_range(p, center)
+            };
             covers_center |= min == 0.;
-            bridges[index] += usize::from(min <= radius * radius && radius * radius <= max);
+            result.bridges[index] += usize::from(min <= radius * radius && radius * radius <= max);
         }
-        assert_eq!(
-            covers_center,
-            radius > 0.,
-            "regular disk interior must survive"
-        );
-        let kept = area / step.powi(2);
-        println!(
-            "radius {radius}, bridging faces {}, retained {:.5}%, cell width {step}",
-            bridges[index],
-            100. * kept
-        );
-        assert!(kept > if index == 0 { 0.95 } else { 0.99 });
+        result.covers_center[index] = covers_center;
+        result.retained[index] = area / step.powi(2);
     }
-    assert_eq!(bridges, [0, 0]);
+    result
+}
+
+fn assert_local_mask(result: &Measurement) {
+    assert_eq!(result.bridges, [0, 0]);
+    assert_eq!(result.covers_center, [true, false]);
+    assert!(result.retained[0] > 0.95 && result.retained[1] > 0.99);
+}
+
+#[test]
+fn enclosed_poles_preserve_the_regular_part_of_each_cell() {
+    let mesh = pole_mesh(SOURCE);
+    assert_local_mask(&measure(&mesh, false));
     assert!(mesh.clipped_faces >= 2);
+}
+
+#[test]
+fn expanded_and_squared_poles_leave_the_same_regular_surface() {
+    let squares = pole_mesh(SQUARES);
+    let expanded = pole_mesh(EXPANDED);
+    let reference = measure(&squares, true);
+    let actual = measure(&expanded, true);
+    println!(
+        "squares {reference:?}, clipped {}; expanded {actual:?}, clipped {}",
+        squares.clipped_faces, expanded.clipped_faces
+    );
+    assert_local_mask(&reference);
+    assert_local_mask(&actual);
+    assert_eq!(actual, reference);
+    assert_eq!(expanded.clipped_faces, squares.clipped_faces);
+    assert_eq!((expanded.masked_cells, squares.masked_cells), (0, 0));
+    let xy = |v: &Vertex| [v.position[0], v.position[2]];
+    assert!(
+        expanded
+            .triangles
+            .iter()
+            .map(xy)
+            .eq(squares.triangles.iter().map(xy))
+    );
+    assert!(
+        expanded.lines[..expanded.surface_lines]
+            .iter()
+            .map(xy)
+            .eq(squares.lines[..squares.surface_lines].iter().map(xy))
+    );
 }
 
 #[test]
 fn rotated_parameterized_ellipse_clips_wires_and_keeps_a_positive_denominator() {
     let mut graph = Graph::default();
-    let root = symbio_core::parser::parse(&mut graph, "y/4+0.000000001/(2*(x-a+y)^2+(x-a-y)^2-k)")
-        .unwrap();
-    for k in [0.000012, -0.000012] {
-        let a = 0.043;
-        let parameters = BTreeMap::from([("a".into(), a), ("k".into(), k)]);
-        let mesh = sample(
-            &graph,
-            root,
-            &BTreeMap::new(),
-            [-5., 5.],
-            [-5., 5.],
-            &parameters,
-        )
-        .unwrap();
-        assert_eq!(mesh.clipped_faces > 0, k > 0.);
-        // Along the grid wire y=0 the denominator vanishes at a ± sqrt(k/3).
-        for x in [a - (k.abs() / 3.).sqrt(), a + (k.abs() / 3.).sqrt()] {
-            let covered = mesh.lines[..mesh.surface_lines]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .any(|[p, q]| {
-                    let [left, right] = [p, q].map(|v| 2.5 * f64::from(v.position[0]));
-                    p.position[2] == 0.
-                        && q.position[2] == 0.
-                        && (left.min(right)..=left.max(right)).contains(&x)
-                });
-            assert_eq!(covered, k < 0.);
+    for denominator in [
+        "2*(x-a+y)^2+(x-a-y)^2-k",
+        "3*x^2+2*x*y+3*y^2-6*a*x-2*a*y+3*a^2-k",
+    ] {
+        let root =
+            symbio_core::parser::parse(&mut graph, &format!("y/4+0.000000001/({denominator})"))
+                .unwrap();
+        for k in [0.000012, -0.000012] {
+            let a = 0.043;
+            let parameters = BTreeMap::from([("a".into(), a), ("k".into(), k)]);
+            let mesh = sample(
+                &graph,
+                root,
+                &BTreeMap::new(),
+                [-5., 5.],
+                [-5., 5.],
+                &parameters,
+            )
+            .unwrap();
+            assert_eq!(mesh.clipped_faces > 0, k > 0.);
+            // Along the grid wire y=0 the denominator vanishes at a ± sqrt(k/3).
+            for x in [a - (k.abs() / 3.).sqrt(), a + (k.abs() / 3.).sqrt()] {
+                let covered = mesh.lines[..mesh.surface_lines]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|[p, q]| {
+                        let [left, right] = [p, q].map(|v| 2.5 * f64::from(v.position[0]));
+                        p.position[2] == 0.
+                            && q.position[2] == 0.
+                            && (left.min(right)..=left.max(right)).contains(&x)
+                    });
+                assert_eq!(covered, k < 0.);
+            }
         }
     }
 }

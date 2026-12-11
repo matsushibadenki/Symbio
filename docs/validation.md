@@ -531,3 +531,30 @@ The macOS Tauri notebook graphed the sum below with its typeset equation over th
 ```
 
 ![Floating 320-point-wide curve panel with three complete nested fractions](screenshots/curve-nested-fractions.png)
+
+## Expanded quadratic denominators
+
+This comparison places a tilted ellipse and an isolated point strictly inside separate cells of the same 65×65 lattice on [−5, 5]². The two notebooks use the following equivalent inputs:
+
+```text
+y/4 + 0.00000001/((x+y-0.085)^2 + 2*(y-0.032)^2 - 0.000081)
+    + 0.00000001/((x+0.113)^2 + (y+0.043)^2)
+
+y/4 + 0.00000001/(x^2 + 2*x*y + 3*y^2 - 0.17*x - 0.298*y + 0.009192)
+    + 0.00000001/(x^2 + y^2 + 0.226*x + 0.086*y + 0.014618)
+```
+
+| Singular set | Bridging faces on baseline `9cdc6eb`, squared / expanded | Bridging faces after, squared / expanded | Cell area retained after, squared / expanded |
+| --- | ---: | ---: | ---: |
+| Rotated ellipse around (0.053, 0.032) | 0 / 1 | 0 / 0 | 99.41406% / 99.41406% |
+| Isolated point at (−0.113, −0.043) | 0 / 1 | 0 / 0 | 99.97559% / 99.97559% |
+
+The test transforms each triangle into the ellipse's coordinates and checks the minimum and maximum squared radius on the triangle independently of the polynomial reader. The interior of the ellipse remains covered. Neither notebook loses a whole cell. The projected vertices of every submitted triangle and surface wire match between forms.
+
+On Apple Silicon macOS the same Tauri development build opened the two notebooks separately. Each graph reported three locally clipped source faces and 4,225 lattice samples. The 960×370-pixel center region containing both singularities was pixel-identical in the two 1440×900 window captures. The individual holes are small at this scale, so the crossing counts above come from the rendered mesh.
+
+| Sum of squares | Expanded polynomial |
+| --- | --- |
+| ![Native graph of the two squared denominators](screenshots/quadratic-poles-squares.png) | ![Native graph of the equivalent expanded denominators](screenshots/quadratic-poles-expanded.png) |
+
+The polynomial reader handles degree at most two, including xy terms, constant division and bound scalar parameters. It normalizes the sign and completes squares before converting the clipping geometry to float64. A regression with a center at x = 100,000,000 distinguishes a zero minimum from minima shifted by ±10⁻⁹. Surface heights and the original sampling guards still use float64.

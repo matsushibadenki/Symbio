@@ -3620,6 +3620,7 @@ name = "symbio-desktop"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "num-traits",
  "objc2-app-kit",
  "serde",
  "serde_json",
