@@ -488,3 +488,12 @@ The height comparison includes every transverse lattice boundary and the midpoin
 | ![Tauri surface with a serrated ridge and a filled pole crossing](screenshots/shared-edge-before.png) | ![Tauri surface with a continuous ridge and an open diagonal gap](screenshots/shared-edge-after.png) |
 
 The domain guard compares divisor-factor signs at valid lattice corners. An enclosed pole or several roots of a single nonlinear factor between probes may still be missed. Masking discards whole cells around a detected crossing.
+
+
+## Native 3D material and formula overlay
+
+The macOS Tauri renderer reported four samples per pixel on its sRGB color target. The terrain view showed a warm hilltop, a blue valley, and filtered contours. The ridge-and-pole notebook retained its continuous crest, diagonal gap and 160 masked cells.
+
+The terrain equation contains nested fractions and powers inside two exponentials. The docked 1280×800 workspace and the floating 900×650 graph both displayed the full equation with space around the brackets, numerators and denominators. At 380 pixels wide, horizontal scrolling inside the card revealed the closing term while the camera stayed fixed. The 3D viewport extends behind the card and axis labels avoid its bounds.
+
+![Floating 3D graph with a padded, typeset equation over the terrain](screenshots/surface-floating-formula.png)

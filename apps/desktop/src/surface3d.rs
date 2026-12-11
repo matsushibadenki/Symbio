@@ -4,7 +4,7 @@ mod tessellation;
 use super::{
     UiError, error,
     layout::Panel,
-    surface_gpu::{Gpu, Vertex},
+    surface_gpu::{Gpu, Material, Vertex},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -476,7 +476,7 @@ fn sample_resolution(
                 (t - 0.5) * 2.5,
                 -2. + 4. * i as f32 / steps as f32,
             ],
-            color: surface_color(t),
+            color: [1.; 3],
         }
     };
     let lattice_range = [min, max];
@@ -641,7 +641,6 @@ fn sample_resolution(
         };
         for v in &mut geometry.triangles {
             v.position[1] = rescale(v.position[1]);
-            v.color = surface_color(v.position[1] / 2.5 + 0.5);
         }
         for v in &mut geometry.wires {
             v.position[1] = rescale(v.position[1] - 0.004) + 0.004;
@@ -681,14 +680,6 @@ fn sample_resolution(
         masked_cells,
         heights,
     })
-}
-
-fn surface_color(t: f32) -> [f32; 3] {
-    [
-        0.10 + 0.55 * t,
-        0.38 + 0.34 * (1. - (t * 2. - 1.).abs()),
-        0.57 + 0.21 * (1. - t),
-    ]
 }
 
 fn linear(color: [u8; 3]) -> [f32; 3] {
@@ -1021,7 +1012,14 @@ fn sample_pending(app: &tauri::AppHandle) {
                 }
                 .into();
                 if let Some(gpu) = gpu.as_mut() {
-                    gpu.upload(&mesh.triangles, &mesh.lines);
+                    let material = if view.mode == GraphMode::Curve {
+                        Material::Curve
+                    } else if view.comparisons.is_empty() {
+                        Material::Height
+                    } else {
+                        Material::Layer
+                    };
+                    gpu.upload(&mesh.triangles, &mesh.lines, material);
                 }
             }
             None => {
@@ -1035,7 +1033,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                     .map(|l| l.status.clone())
                     .unwrap_or_else(|| curve_error.unwrap_or("surface_empty").into());
                 if let Some(gpu) = gpu.as_mut() {
-                    gpu.upload(&[], &[]);
+                    gpu.upload(&[], &[], Material::Curve);
                 }
             }
         }
@@ -1189,7 +1187,7 @@ fn draw_frame(app: &tauri::AppHandle, playback_only: bool) {
             let top = ((if s.mode == GraphMode::Curve {
                 176.
             } else {
-                210.
+                150. // Header and range controls. The formula overlays the 3D viewport.
             }) * scale)
                 .round() as u32;
             let bottom = (64. * scale).round() as u32;

@@ -9,15 +9,26 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub color: [f32; 3],
 }
+#[repr(u32)]
+pub enum Material {
+    Curve,
+    Height,
+    Layer,
+}
+struct Attachments {
+    depth: wgpu::TextureView,
+    multisampled_color: Option<wgpu::TextureView>,
+}
 struct Target {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    depth: Option<wgpu::TextureView>,
+    attachments: Option<Attachments>,
 }
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     targets: BTreeMap<String, Target>,
+    samples: u32,
     triangles: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     rulers: wgpu::RenderPipeline,
@@ -60,6 +71,24 @@ impl Gpu {
             .into_iter()
             .find(|f| f.is_srgb())
             .ok_or("surface format")?;
+        // Limit the count to modes supported by both attachments and by the
+        // requested device features. The swapchain itself stays single-sampled.
+        let flags = |f: wgpu::TextureFormat| {
+            adapter.get_texture_format_features(f).flags
+                & f.guaranteed_format_features(device.features()).flags
+        };
+        let color_flags = flags(format);
+        let depth_flags = flags(wgpu::TextureFormat::Depth32Float);
+        let samples = if color_flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+            && color_flags.sample_count_supported(4)
+            && depth_flags.sample_count_supported(4)
+        {
+            4
+        } else {
+            1
+        };
+        #[cfg(debug_assertions)]
+        eprintln!("Symbio graph renderer: {samples} sample(s) per pixel, {format:?}");
         let mut targets = BTreeMap::new();
         for (label, surface) in surfaces {
             let caps = surface.get_capabilities(&adapter);
@@ -80,7 +109,7 @@ impl Gpu {
                         alpha_mode: caps.alpha_modes[0],
                         view_formats: vec![],
                     },
-                    depth: None,
+                    attachments: None,
                 },
             );
         }
@@ -140,7 +169,7 @@ impl Gpu {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: None,
+                        blend: (entry == "line").then_some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -156,7 +185,10 @@ impl Gpu {
                     stencil: Default::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
                 multiview: None,
                 cache: None,
             })
@@ -168,6 +200,7 @@ impl Gpu {
             device,
             queue,
             targets,
+            samples,
             triangles,
             rulers,
             lines,
@@ -180,7 +213,9 @@ impl Gpu {
             axis_count: 0,
         })
     }
-    pub fn upload(&mut self, mesh: &[Vertex], grid: &[Vertex]) {
+    pub fn upload(&mut self, mesh: &[Vertex], grid: &[Vertex], material: Material) {
+        self.queue
+            .write_buffer(&self.camera, 68, bytemuck::bytes_of(&(material as u32)));
         self.counts = [mesh.len() as u32, grid.len() as u32];
         let buffer = |vertices: &[Vertex]| {
             (!vertices.is_empty()).then(|| {
@@ -237,24 +272,37 @@ impl Gpu {
             t.config.width = size[0];
             t.config.height = size[1];
             t.surface.configure(&self.device, &t.config);
-            t.depth = Some(
+            t.attachments = None;
+        }
+        let region = region.filter(|[x, y, w, h]| {
+            *w > 0 && *h > 0 && x.saturating_add(*w) <= size[0] && y.saturating_add(*h) <= size[1]
+        });
+        if region.is_none() {
+            t.attachments = None;
+        } else if t.attachments.is_none() {
+            let attachment = |format, label| {
                 self.device
                     .create_texture(&wgpu::TextureDescriptor {
-                        label: None,
+                        label: Some(label),
                         size: wgpu::Extent3d {
                             width: size[0],
                             height: size[1],
                             depth_or_array_layers: 1,
                         },
                         mip_level_count: 1,
-                        sample_count: 1,
+                        sample_count: self.samples,
                         dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Depth32Float,
+                        format,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[],
                     })
-                    .create_view(&Default::default()),
-            );
+                    .create_view(&Default::default())
+            };
+            t.attachments = Some(Attachments {
+                depth: attachment(wgpu::TextureFormat::Depth32Float, "Graph depth"),
+                multisampled_color: (self.samples > 1)
+                    .then(|| attachment(t.config.format, "Graph MSAA color")),
+            });
         }
         let frame = match t.surface.get_current_texture() {
             Ok(f) => f,
@@ -269,13 +317,19 @@ impl Gpu {
             .write_buffer(&self.camera, 0, bytemuck::cast_slice(matrix));
         self.queue
             .write_buffer(&self.camera, 64, bytemuck::bytes_of(&cutoff));
+        self.queue
+            .write_buffer(&self.camera, 72, bytemuck::bytes_of(&u32::from(wire)));
+        let msaa = t
+            .attachments
+            .as_ref()
+            .and_then(|a| a.multisampled_color.as_ref());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("3D panel"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
+                    view: msaa.unwrap_or(&view),
+                    resolve_target: msaa.map(|_| &view),
                     depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -284,23 +338,27 @@ impl Gpu {
                             b: 0.96,
                             a: 1.,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store: if msaa.is_some() {
+                            wgpu::StoreOp::Discard
+                        } else {
+                            wgpu::StoreOp::Store
+                        },
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: t.depth.as_ref().unwrap(),
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
+                depth_stencil_attachment: t.attachments.as_ref().map(|a| {
+                    wgpu::RenderPassDepthStencilAttachment {
+                        view: &a.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let Some([x, y, w, h]) = region
-                .filter(|[x, y, w, h]| *w > 0 && *h > 0 && x + w <= size[0] && y + h <= size[1])
-            {
+            if let Some([x, y, w, h]) = region {
                 pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
                 pass.set_scissor_rect(x, y, w, h);
                 pass.set_bind_group(0, &self.bind, &[]);

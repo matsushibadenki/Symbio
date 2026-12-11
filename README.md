@@ -43,9 +43,9 @@ The Semantic Expression Graph (SEG) is the source of truth for notebook calculat
 
 ![Symbio notebook with typeset formulas and the cell dependency graph](docs/screenshots/workspace-ja.png)
 
-**3D visualization** — A Rust/wgpu-rendered surface with labeled axes, tick marks and independent x/y ranges.
+**3D visualization** — The full typeset equation sits above the height-colored surface. Its card scrolls independently in narrow panels.
 
-![Symbio 3D surface workspace](docs/screenshots/surface-3d-ja.jpg)
+![A Gaussian hill and valley with their equation overlaid on the 3D graph](docs/screenshots/surface-3d-ja.jpg)
 
 **Handwritten formula input** — Ranked handwriting recognition candidates, an editable MathLive formula and a Rust-backed preview before explicit insertion and calculation.
 
@@ -245,6 +245,8 @@ Existing files are never overwritten. See the [supported subset and context enve
 ## Compare 3D surfaces
 
 In **Graphs → 3D**, choose the primary cell, then use the layers icon to add up to three comparison cells from the current branch. Colored legend entries identify each cell; use their close buttons or uncheck a cell to remove it. The popover closes on Escape or an outside click.
+
+Single surfaces use a continuous indigo–teal–sand elevation ramp, matte shading and subtle contours when the grid is visible. Supported GPUs use 4× multisampling for silhouettes, wire lines and rulers.
 
 All surfaces use the same x/y ranges and one shared z scale, including constant planes at different heights. Each layer reports its own errors, valid/omitted samples and height extent; a failed layer does not hide valid ones. The footer shows valid/selected surface counts. Legend tooltips show per-layer extents and sampling information. Surfaces are opaque, so rotate the view or remove a layer to inspect occluded geometry.
 

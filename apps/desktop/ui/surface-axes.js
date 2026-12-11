@@ -7,7 +7,8 @@ export function renderSurfaceAxes(stage, frame, view) {
  const layer=stage?.querySelector('.surface-axis-labels');if(!layer)return;layer.replaceChildren();
  if(!surfaceFrameMatches(frame,view))return;
  const bounds=stage.getBoundingClientRect();if(!bounds.width||!bounds.height)return;
- const occupied=[...stage.querySelectorAll('.surface-heights,.surface-legend,.surface-layer-list')].map(n=>n.getBoundingClientRect());
+ const viewport=stage.closest('.surface-view')||stage;
+ const occupied=[...viewport.querySelectorAll('.surface-caption,.surface-heights,.surface-legend,.surface-layer-list')].map(n=>n.getBoundingClientRect());
  const overlaps=(a,b)=>a.left<b.right+4&&a.right>b.left-4&&a.top<b.bottom+3&&a.bottom>b.top-3;
  for(const label of [...frame.labels].sort((a,b)=>Number(b.title)-Number(a.title))){
   const n=document.createElement('span');n.className='surface-axis-label';n.dataset.axis=label.axis;n.dataset.title=String(label.title);n.textContent=label.text;

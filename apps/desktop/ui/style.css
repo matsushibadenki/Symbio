@@ -322,6 +322,52 @@ html:has(.surface-body),body.surface-body,.surface-body #app,.surface-panel{back
 .surface-math{flex:none}
 .surface-z{font-family:var(--font-math);white-space:nowrap}
 .surface-stage{flex:1;min-height:0;position:relative;touch-action:none;cursor:grab;outline-offset:-3px}
+.surface-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  isolation: isolate;
+  container-type: inline-size;
+}
+.surface-view > .surface-stage { position: absolute; inset: 0; }
+.surface-hud {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px clamp(10px, 2.5cqi, 16px) 8px;
+  gap: 6px;
+  pointer-events: none;
+}
+.surface-caption {
+  align-self: center;
+  flex: none;
+  max-width: 100%;
+  max-height: 55%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  border: 1px solid var(--color-line-subtle);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-paper) 93%, transparent);
+  box-shadow: var(--shadow-sm);
+}
+.surface-caption .surface-formula {
+  width: max-content;
+  min-width: 100%;
+  height: auto;
+  padding: clamp(10px, 1.6cqi, 16px) clamp(14px, 2.5cqi, 24px);
+  font-size: clamp(16px, 3.2cqi, 22px);
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+.surface-caption math { margin: 0; font-size: inherit; math-style: normal; }
+.surface-hud > .surface-overlay { position: relative; inset: auto; flex: 1; min-height: 0; }
+.surface-hud .surface-heights { top: 0; right: 0; }
+.surface-hud .surface-layer-list { top: 0; left: 0; }
+.surface-hud .surface-legend { bottom: 0; left: 0; }
 .surface-stage:active{cursor:grabbing}
 .surface-overlay{position:absolute;inset:0;pointer-events:none;font-size:11px;color:var(--color-muted)}
 .surface-message{position:absolute;top:16px;left:16px;right:16px;background:var(--color-panel);padding:8px 10px;border:1px solid var(--color-line);border-radius:var(--radius-sm)}

@@ -708,8 +708,22 @@ function surfacePanel(){
  stage.onpointerup=e=>{if(stage.hasPointerCapture(e.pointerId))stage.releasePointerCapture(e.pointerId);drag=null};stage.onpointercancel=()=>drag=null;
  stage.onwheel=e=>{if(curve)return;e.preventDefault();if(surface)send({kind:'orbit',yaw:surface.orbit[0],pitch:surface.orbit[1],zoom:Math.max(.35,Math.min(3,surface.orbit[2]*Math.exp(-e.deltaY*.002)))})};
  stage.onkeydown=e=>{if(curve||!surface||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','-','Home'].includes(e.key))return;e.preventDefault();if(e.key==='Home'){send({kind:'reset'});return}const [yaw,pitch,zoom]=surface.orbit;send({kind:'orbit',yaw:yaw+(e.key==='ArrowLeft'?-.1:e.key==='ArrowRight'?.1:0),pitch:Math.max(-1.45,Math.min(1.45,pitch+(e.key==='ArrowUp'?.1:e.key==='ArrowDown'?-.1:0))),zoom:Math.max(.35,Math.min(3,zoom*(e.key==='+'?1.1:e.key==='-'?.9:1)))})};
- const overlay=el('div',{class:'surface-overlay'});stage.append(overlay,el('div',{class:'surface-axis-labels'}));
- const out=el('section',{class:'panel surface-panel'},header('surface'),controls,formula,stage,el('div',{class:'graph-bar-slot'}),el('div',{class:'surface-status'}),el('div',{class:'dock-preview'}));return out;
+ const overlay = el('div', {class: 'surface-overlay'});
+ stage.append(el('div', {class: 'surface-axis-labels'}));
+ let viewport = stage;
+ if (curve) {
+   stage.append(overlay);
+ } else {
+   const caption = selected ? el('div', {
+     class: 'surface-caption', tabindex: 0, role: 'region', 'aria-label': t('source'),
+   }, formula) : null;
+   // The caption is a sibling of the orbit target so long equations can scroll independently.
+   viewport = el('div', {class: 'surface-view'}, stage,
+     el('div', {class: 'surface-hud'}, caption, overlay));
+ }
+ return el('section', {class: 'panel surface-panel'}, header('surface'), controls,
+   curve ? formula : null, viewport, el('div', {class: 'graph-bar-slot'}),
+   el('div', {class: 'surface-status'}), el('div', {class: 'dock-preview'}));
 }
 function updateSurface(scope=root){
  const n=scope.querySelector('.surface-status');if(!n||!surface)return;
