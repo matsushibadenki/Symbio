@@ -439,22 +439,25 @@ fn sample_resolution(
             );
         }
     }
-    let flat = span == 0.;
-    let vertex = |i: f64, j: f64, z: f64| {
-        let t = if flat { 0.5 } else { ((z - min) / span) as f32 };
+    let vertex = |i: f64, j: f64, z: f64, range: [f64; 2]| {
+        let fraction = if range[0] == range[1] {
+            0.5
+        } else {
+            (z - range[0]) / (range[1] - range[0])
+        };
+        let t = fraction as f32;
         Vertex {
             position: [
                 -2. + 4. * j as f32 / steps as f32,
-                if flat { 0. } else { (t - 0.5) * 2.5 },
+                (t - 0.5) * 2.5,
                 -2. + 4. * i as f32 / steps as f32,
             ],
-            color: [
-                0.10 + 0.55 * t,
-                0.38 + 0.34 * (1. - (t * 2. - 1.).abs()),
-                0.57 + 0.21 * (1. - t),
-            ],
+            color: surface_color(t),
         }
     };
+    let lattice_range = [min, max];
+    let mut heights = lattice_range;
+    let mut interior_patches = Vec::new();
     // In (column, row) order. The center and edge heights are also patch vertices.
     const MIDPOINTS: [[f64; 2]; 5] = [[0.5, 0.5], [0.5, 0.], [0.5, 1.], [0., 0.5], [1., 0.5]];
     const CENTROIDS: [[f64; 2]; 2] = [[1. / 3., 1. / 3.], [2. / 3., 2. / 3.]];
@@ -468,7 +471,7 @@ fn sample_resolution(
                 values[(i + 1) * n + j],
                 values[(i + 1) * n + j + 1],
             ];
-            let mut midpoints = [0.; 5];
+            let mut probes = [0.; 7];
             let mut valid = true;
             for (probe, [u, v]) in MIDPOINTS.into_iter().chain(CENTROIDS).enumerate() {
                 let z = evaluate(i as f64 + v, j as f64 + u);
@@ -500,15 +503,15 @@ fn sample_resolution(
                     valid = false;
                     break;
                 };
-                if let Some(height) = midpoints.get_mut(probe) {
-                    *height = z;
-                }
+                probes[probe] = z;
             }
             if !valid {
                 masked_cells += 1;
                 continue;
             }
-            let at = |row: f64, col: f64, z: f64| vertex(i as f64 + row, j as f64 + col, z);
+            let at = |row: f64, col: f64, z: f64| {
+                vertex(i as f64 + row, j as f64 + col, z, lattice_range)
+            };
             let offsets = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)];
             let points =
                 std::array::from_fn(|k| corners[k].map(|z| at(offsets[k].0, offsets[k].1, z)));
@@ -517,17 +520,58 @@ fn sample_resolution(
             {
                 let mids = std::array::from_fn(|k| {
                     let [col, row] = MIDPOINTS[k];
-                    at(row, col, midpoints[k])
+                    at(row, col, probes[k])
                 });
                 if !geometry.steep([a, b, c, d], mids, i, j, |row, col| {
                     evaluate(i as f64 + row, j as f64 + col).map(|z| at(row, col, z))
                 }) {
                     masked_cells += 1;
                 }
+            } else if let [Some(a), Some(b), Some(c), Some(d)] = corners {
+                let patch = tessellation::InteriorPatch {
+                    row: i,
+                    col: j,
+                    corners: [a, b, c, d],
+                    interior: [probes[0], probes[5], probes[6]],
+                };
+                if !patch.needs_refinement(span) {
+                    geometry.regular(points, i, j);
+                    continue;
+                }
+                if !patch.valid_faces(|row, col| evaluate(row, col).is_some()) {
+                    masked_cells += 1;
+                    continue;
+                }
+                for z in patch.interior {
+                    heights[0] = heights[0].min(z);
+                    heights[1] = heights[1].max(z);
+                }
+                interior_patches.push(patch);
             } else {
                 geometry.regular(points, i, j);
             }
         }
+    }
+    // Keep jump checks in the lattice scale. A newly discovered peak must
+    // not cause an unrelated discontinuity to pass the steep-edge guard.
+    if heights != lattice_range {
+        let new_span = heights[1] - heights[0];
+        let rescale = |y: f32| {
+            (((min - heights[0]) / new_span + (f64::from(y) / 2.5 + 0.5) * (span / new_span))
+                as f32
+                - 0.5)
+                * 2.5
+        };
+        for v in &mut geometry.triangles {
+            v.position[1] = rescale(v.position[1]);
+            v.color = surface_color(v.position[1] / 2.5 + 0.5);
+        }
+        for v in &mut geometry.wires {
+            v.position[1] = rescale(v.position[1] - 0.004) + 0.004;
+        }
+    }
+    for patch in interior_patches {
+        patch.emit(&mut geometry, |row, col, z| vertex(row, col, z, heights));
     }
     let tessellation::Geometry {
         triangles,
@@ -555,9 +599,18 @@ fn sample_resolution(
         samples: count,
         omitted: n * n - count,
         masked_cells,
-        heights: [min, max],
+        heights,
     })
 }
+
+fn surface_color(t: f32) -> [f32; 3] {
+    [
+        0.10 + 0.55 * t,
+        0.38 + 0.34 * (1. - (t * 2. - 1.).abs()),
+        0.57 + 0.21 * (1. - t),
+    ]
+}
+
 fn linear(color: [u8; 3]) -> [f32; 3] {
     color.map(|c| {
         let c = c as f32 / 255.;
@@ -1992,5 +2045,105 @@ mod off_center_domain_tests {
             let json = serde_json::to_value(&layers).unwrap();
             assert_eq!(json[0]["masked_cells"], mesh.masked_cells);
         }
+    }
+}
+
+#[cfg(test)]
+mod interior_curvature_tests {
+    use super::*;
+
+    fn height_at(mesh: &Mesh, target: [f64; 2]) -> Option<f64> {
+        let cross = |x: f64, y: f64, u: f64, v: f64| x * v - y * u;
+        for face in mesh.triangles.as_chunks::<3>().0 {
+            let [a, b, c] = face.map(|v| v.position.map(f64::from));
+            let det = cross(b[0] - a[0], b[2] - a[2], c[0] - a[0], c[2] - a[2]);
+            let u = cross(target[0] - a[0], target[1] - a[2], c[0] - a[0], c[2] - a[2]) / det;
+            let v = cross(b[0] - a[0], b[2] - a[2], target[0] - a[0], target[1] - a[2]) / det;
+            if u >= 0. && v >= 0. && u + v <= 1. {
+                let z = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]);
+                return Some(
+                    mesh.heights[0] + (z / 2.5 + 0.5) * (mesh.heights[1] - mesh.heights[0]),
+                );
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn interior_trough_sets_the_scale_even_if_every_corner_is_zero() {
+        let mut g = Graph::default();
+        let root = symbio_core::parser::parse(&mut g, "-x*(1-x)*y*(1-y)/1000000000").unwrap();
+        let mesh = sample_resolution(
+            &g,
+            root,
+            1,
+            &BTreeMap::new(),
+            [0., 1.],
+            [0., 1.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mesh.heights, [-0.0625e-9, 0.]);
+        assert_eq!(height_at(&mesh, [0., 0.]), Some(mesh.heights[0]));
+        assert_eq!(mesh.triangles.len() / 3, 8);
+    }
+
+    #[test]
+    fn a_hole_at_a_new_triangle_centroid_masks_only_its_cell() {
+        let mut g = Graph::default();
+        // In the first cell, the first new face center is at column 1/9, row 4/9.
+        let root = symbio_core::parser::parse(
+            &mut g,
+            "x*(1-x)*(2-x)*y*(1-y)*(2-y)+(x+y)/100+0.0001*sqrt((x-1/9)^2+(y-4/9)^2-0.000001)",
+        )
+        .unwrap();
+        let mesh = sample_resolution(
+            &g,
+            root,
+            2,
+            &BTreeMap::new(),
+            [0., 2.],
+            [0., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mesh.omitted, 0);
+        assert_eq!(mesh.masked_cells, 1);
+        assert!(height_at(&mesh, [-1., -1.]).is_none());
+        assert!(!mesh.triangles.is_empty());
+    }
+
+    #[test]
+    fn narrow_peak_between_flat_corners_keeps_its_height() {
+        let mut g = Graph::default();
+        let root = symbio_core::parser::parse(
+            &mut g,
+            "exp(-((x+2)^2+y^2))/2000+exp(-800*((x-2.0703125)^2+(y-0.0390625)^2))/1000",
+        )
+        .unwrap();
+        let mesh = sample(
+            &g,
+            root,
+            &BTreeMap::new(),
+            [-5., 5.],
+            [-5., 5.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        // The old mesh interpolated across this cell's diagonal. Evaluate the
+        // submitted triangles at the same physical point for either topology.
+        let peak = height_at(&mesh, [0.828125, 0.015625]).unwrap();
+        let expected =
+            0.001 + (-((2.0703125_f64 + 2.).powi(2) + 0.0390625_f64.powi(2))).exp() / 2000.;
+        eprintln!(
+            "peak={peak:.12}, expected={expected:.12}, max={:.12}, triangles={}, masked={}",
+            mesh.heights[1],
+            mesh.triangles.len() / 3,
+            mesh.masked_cells
+        );
+        assert!((peak - expected).abs() < 1e-10);
+        assert!((mesh.heights[1] - expected).abs() < 1e-10);
+        assert_eq!(mesh.masked_cells, 0);
+        assert!(mesh.triangles.len() / 3 < 3 * 128 * 128);
     }
 }

@@ -443,3 +443,25 @@ In the isolated macOS Tauri app, the native folder dialog populated the model di
 ## 2026-11-15 Native cancellation and late recognition reply
 
 In an isolated macOS Tauri build, a temporary test hook delayed delivery of the first successful real ONNX result by eight seconds. Clicked Stop while the request was pending. The native hook recorded that the cancellation token had been set and returned the successful result `1` after the delay. The editor then reported cancellation, kept the stroke, left LaTeX empty and insertion disabled, and showed no candidates. Pressing Recognize again without drawing restored the candidate list with `1` first. Removed the test hook after exercising the race. The delay was placed after inference to test delivery of a late success.
+
+
+## 2026-12-12 Local refinement of interior surface peaks
+
+On Apple Silicon macOS, the baseline at `f55a343` and the updated Tauri development app opened separate copies of the same notebook. Both used the Graphs tab in 3D mode, the default camera, full playback and x and y ranges of [−5, 5]. The expression combines a broad Gaussian on the left and a narrow Gaussian centered between four lattice points on the right.
+
+```text
+exp(-((x+2)^2+y^2))/2000 + exp(-800*((x-2.0703125)^2+(y-0.0390625)^2))/1000
+```
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Mesh height at (2.0703125, 0.0390625) | 0.000087038396 | 0.001000000032 |
+| Displayed upper z bound in Tauri | 0.00049951 | 0.001 |
+| Surface triangles | 32,768 | 32,894 |
+| Masked cells | 0 | 0 |
+
+The mesh heights were read by interpolating the submitted triangles at the same point. The formula evaluates there to 0.001000000032 to the precision shown. Both runs used 129×129 lattice samples. Refining 21 of 16,384 cells restored the narrow peak above the broad hill. The height scale in each screenshot follows the corresponding mesh. The regression suite also covers a trough with four zero corners and a domain hole at the centroid of a newly generated triangle.
+
+| Before | After |
+| --- | --- |
+| ![Tauri graph with the broad hill taller than the narrow peak](screenshots/interior-peak-before.png) | ![Tauri graph with the narrow peak above the broad hill](screenshots/interior-peak-after.png) |
