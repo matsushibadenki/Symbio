@@ -317,8 +317,6 @@ html:has(.surface-body),body.surface-body,.surface-body #app,.surface-panel{back
 .surface-row input{width:calc((100% - 95px)/2);max-width:100px;min-height:28px;padding:3px 6px}
 .surface-row button{padding:4px;min-width:28px;min-height:28px}
 .surface-row button[aria-pressed=true]{background:var(--color-selected);color:var(--color-accent)}
-.surface-formula{height:60px;flex:none;display:flex;align-items:center;justify-content:center;gap:8px;overflow:auto;padding:6px 12px;background:var(--color-paper);border-bottom:1px solid var(--color-line);font-size:21px}
-.surface-formula math{font-family:var(--font-math);font-size:22px;white-space:nowrap}
 .surface-math{flex:none}
 .surface-z{font-family:var(--font-math);white-space:nowrap}
 .surface-stage{flex:1;min-height:0;position:relative;touch-action:none;cursor:grab;outline-offset:-3px}
@@ -354,16 +352,19 @@ html:has(.surface-body),body.surface-body,.surface-body #app,.surface-panel{back
   box-shadow: var(--shadow-sm);
 }
 .surface-caption .surface-formula {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   width: max-content;
   min-width: 100%;
-  height: auto;
   padding: clamp(10px, 1.6cqi, 16px) clamp(14px, 2.5cqi, 24px);
   font-size: clamp(16px, 3.2cqi, 22px);
   overflow: visible;
   border: 0;
   background: transparent;
 }
-.surface-caption math { margin: 0; font-size: inherit; math-style: normal; }
+.surface-caption math { font-family: var(--font-math); white-space: nowrap; margin: 0; font-size: inherit; math-style: normal; }
 .surface-hud > .surface-overlay { position: relative; inset: auto; flex: 1; min-height: 0; }
 .surface-hud .surface-heights { top: 0; right: 0; }
 .surface-hud .surface-layer-list { top: 0; left: 0; }

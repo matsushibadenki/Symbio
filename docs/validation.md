@@ -497,3 +497,37 @@ The macOS Tauri renderer reported four samples per pixel on its sRGB color targe
 The terrain equation contains nested fractions and powers inside two exponentials. The docked 1280×800 workspace and the floating 900×650 graph both displayed the full equation with space around the brackets, numerators and denominators. At 380 pixels wide, horizontal scrolling inside the card revealed the closing term while the camera stayed fixed. The 3D viewport extends behind the card and axis labels avoid its bounds.
 
 ![Floating 3D graph with a padded, typeset equation over the terrain](screenshots/surface-floating-formula.png)
+
+## Enclosed poles and isolated zeros
+
+The macOS Tauri Graphs tab opened identical notebooks on baseline `2e80a29` and on the updated build. Both used 65×65 lattice points over [−5, 5] on each axis. The two singular sets lie between probes, each strictly inside its own cell of width 0.15625. The input was:
+
+```text
+y/4 + 0.00000001/((x-0.053)^2+(y-0.032)^2-0.000081)
+    + 0.00000001/((x+0.113)^2+(y+0.043)^2)
+```
+
+| Singular set | Bridging triangles before → after | Projected area retained in the containing cell, before → after |
+| --- | ---: | ---: |
+| Circle centered at (0.053, 0.032), radius 0.009 | 1 → 0 | 100% → 99.31641% |
+| Isolated point at (−0.113, −0.043) | 1 → 0 | 100% → 99.97559% |
+
+The regression measures the minimum and maximum squared distance from each submitted triangle to the analytic center independently of the clipping algorithm. Triangle areas are measured in the xy plane. The center of the circle is still covered. A separate check uses a rotated ellipse with a parameterized level. The grid wire has gaps at both analytic crossings, and changing the level to make the denominator strictly positive keeps the wire and faces intact.
+
+| Native view before | Native view after |
+| --- | --- |
+| ![Original surface over the two enclosed poles](screenshots/enclosed-poles-before.png) | ![Same surface with the small singular sets clipped](screenshots/enclosed-poles-after.png) |
+
+The native legend reports three locally clipped source faces. The mask is conservative, so a face immediately beside a pole can also be trimmed. At this scale the gaps are subpixel to a few pixels wide. The triangle measurements above distinguish an open singularity from a visually continuous surface.
+
+Clipping subdivides the existing interpolated geometry up to six levels. A per-mesh budget of 65,536 face splits bounds additional storage. Unresolved leaves are omitted. The existing sampler still controls surface heights and excludes whole cells for its own domain and jump checks. This extension recognizes two same-sign weighted squares of independent affine forms plus a constant, including bound parameters.
+
+## Nested fractions in the 2D graph
+
+The macOS Tauri notebook graphed the sum below with its typeset equation over the GPU viewport. Both a 1280×800 docked window and a 320×650 floating panel displayed all three numerators and denominators. The curve and playback controls remained visible.
+
+```text
+((1/(1+x^2))/(1+1/(2+x^2))) + ((1/(2+x^2))/(1+1/(3+x^2))) + ((1/(3+x^2))/(1+1/(4+x^2)))
+```
+
+![Floating 320-point-wide curve panel with three complete nested fractions](screenshots/curve-nested-fractions.png)

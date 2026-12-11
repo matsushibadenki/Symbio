@@ -1168,6 +1168,11 @@ pub struct NumericSampler<'a> {
 }
 
 impl NumericSampler<'_> {
+    /// SEG factors whose zeros exclude points from this sampled expression.
+    pub fn divisor_factors(&self) -> &[Id] {
+        &self.divisor_factors
+    }
+
     pub fn divisor_sign_words(&self) -> usize {
         self.divisor_factors.len().div_ceil(64)
     }

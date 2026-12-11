@@ -710,19 +710,14 @@ function surfacePanel(){
  stage.onkeydown=e=>{if(curve||!surface||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','-','Home'].includes(e.key))return;e.preventDefault();if(e.key==='Home'){send({kind:'reset'});return}const [yaw,pitch,zoom]=surface.orbit;send({kind:'orbit',yaw:yaw+(e.key==='ArrowLeft'?-.1:e.key==='ArrowRight'?.1:0),pitch:Math.max(-1.45,Math.min(1.45,pitch+(e.key==='ArrowUp'?.1:e.key==='ArrowDown'?-.1:0))),zoom:Math.max(.35,Math.min(3,zoom*(e.key==='+'?1.1:e.key==='-'?.9:1)))})};
  const overlay = el('div', {class: 'surface-overlay'});
  stage.append(el('div', {class: 'surface-axis-labels'}));
- let viewport = stage;
- if (curve) {
-   stage.append(overlay);
- } else {
-   const caption = selected ? el('div', {
-     class: 'surface-caption', tabindex: 0, role: 'region', 'aria-label': t('source'),
-   }, formula) : null;
-   // The caption is a sibling of the orbit target so long equations can scroll independently.
-   viewport = el('div', {class: 'surface-view'}, stage,
-     el('div', {class: 'surface-hud'}, caption, overlay));
- }
+ const caption = selected ? el('div', {
+   class: 'surface-caption', tabindex: 0, role: 'region', 'aria-label': t('source'),
+ }, formula) : null;
+ // Keep the scrolling equation outside the plotting surface's pointer handlers.
+ const viewport = el('div', {class: 'surface-view'}, stage,
+   el('div', {class: 'surface-hud'}, caption, overlay));
  return el('section', {class: 'panel surface-panel'}, header('surface'), controls,
-   curve ? formula : null, viewport, el('div', {class: 'graph-bar-slot'}),
+   viewport, el('div', {class: 'graph-bar-slot'}),
    el('div', {class: 'surface-status'}), el('div', {class: 'dock-preview'}));
 }
 function updateSurface(scope=root){
@@ -733,10 +728,10 @@ function updateSurface(scope=root){
  updateParameterInputs(scope,surface.parameters);
  n.dataset.error=String(!['ready','working'].includes(statusKey));n.title=detail;
  n.textContent=!['ready','working'].includes(statusKey)?t(statusKey):surface.sampling?t('working'):surface.status==='ready'?`${surface.mode!=='curve'&&surface.comparisons?.length?`${surface.layers.filter(l=>l.status==='ready').length}/${surface.layers.length} ${t('surface_count')} · `:''}${surface.samples} · float64 · r${surface.revision}`:t(surface.status);
- const overlay=scope.querySelector('.surface-overlay');if(overlay){overlay.replaceChildren();if(surface.status!=='ready')overlay.append(el('span',{class:'surface-message',text:t(surface.status)}));if(surface.heights)overlay.append(el('span',{class:'surface-heights',text:`${surface.mode==='curve'?'y':'z'} ∈ [${surface.heights.map(v=>Number(v.toPrecision(5))).join(', ')}]`}),el('span',{class:'surface-legend',text:`${surface.mode==='curve'?'x · y':'x · y · z'}  /  ${t('approximate')}${surface.omitted?' · '+surface.omitted+' '+t('surface_omitted'):''}${surface.masked_cells?' · '+t('surface_masked_cells',{count:surface.masked_cells}):''}`}));}
+ const overlay=scope.querySelector('.surface-overlay');if(overlay){overlay.replaceChildren();if(surface.status!=='ready')overlay.append(el('span',{class:'surface-message',text:t(surface.status)}));if(surface.heights)overlay.append(el('span',{class:'surface-heights',text:`${surface.mode==='curve'?'y':'z'} ∈ [${surface.heights.map(v=>Number(v.toPrecision(5))).join(', ')}]`}),el('span',{class:'surface-legend',text:`${surface.mode==='curve'?'x · y':'x · y · z'}  /  ${t('approximate')}${surface.omitted?' · '+surface.omitted+' '+t('surface_omitted'):''}${surface.masked_cells?' · '+t('surface_masked_cells',{count:surface.masked_cells}):''}${surface.clipped_faces?' · '+t('surface_clipped_faces',{count:surface.clipped_faces}):''}`}));}
  if(overlay&&surface.mode!=='curve'&&surface.comparisons?.length){const list=el('div',{class:'surface-layer-list','aria-label':t('surface_compare'),onpointerdown:e=>e.stopPropagation(),onwheel:e=>e.stopPropagation()});for(const layer of surface.layers||[]){
   const swatch=el('span',{class:'surface-layer-swatch'});swatch.style.backgroundColor=`rgb(${layer.color.join(',')})`;
-  const row=el('div',{class:'surface-layer',title:layer.status==='ready'?`${layer.name} · z ∈ [${layer.heights?.join(', ')}] · ${layer.samples}${layer.masked_cells?' · '+t('surface_masked_cells',{count:layer.masked_cells}):''}`:layer.name+' · '+t(layer.status)},swatch,el('span',{text:layer.name}),layer.status!=='ready'?el('span',{class:'surface-layer-error',text:'⚠','aria-label':t(layer.status)}):null);
+  const row=el('div',{class:'surface-layer',title:layer.status==='ready'?`${layer.name} · z ∈ [${layer.heights?.join(', ')}] · ${layer.samples}${layer.masked_cells?' · '+t('surface_masked_cells',{count:layer.masked_cells}):''}${layer.clipped_faces?' · '+t('surface_clipped_faces',{count:layer.clipped_faces}):''}`:layer.name+' · '+t(layer.status)},swatch,el('span',{text:layer.name}),layer.status!=='ready'?el('span',{class:'surface-layer-error',text:'⚠','aria-label':t(layer.status)}):null);
   if(layer.id!==surface.cell)row.append(button('surface_compare_remove','close',()=>action(async()=>{surface=await invoke('surface_command',{command:{kind:'compare',ids:surface.comparisons.filter(id=>id!==layer.id)}});}),{'aria-label':t('surface_compare_remove')+' '+layer.name}));list.append(row);
  }overlay.append(list);}
  renderSurfaceAxes(scope.querySelector('.surface-stage'),surfaceAxes,surface);

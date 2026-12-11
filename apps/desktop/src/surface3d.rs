@@ -1,4 +1,5 @@
 //! Rust-owned surface selection, sampling, camera and native renderer.
+mod conic_mask;
 mod edges;
 mod tessellation;
 use super::{
@@ -57,6 +58,7 @@ pub struct ViewState {
     pub samples: usize,
     pub omitted: usize,
     pub masked_cells: usize,
+    pub clipped_faces: usize,
     pub heights: Option<[f64; 2]>,
     pub status: String,
 }
@@ -80,6 +82,7 @@ impl Default for ViewState {
             samples: 0,
             omitted: 0,
             masked_cells: 0,
+            clipped_faces: 0,
             heights: None,
             status: "surface_empty".into(),
         }
@@ -95,6 +98,7 @@ pub struct LayerState {
     pub samples: usize,
     pub omitted: usize,
     pub masked_cells: usize,
+    pub clipped_faces: usize,
     pub heights: Option<[f64; 2]>,
 }
 #[derive(Default)]
@@ -334,6 +338,7 @@ struct Mesh {
     samples: usize,
     omitted: usize,
     masked_cells: usize,
+    clipped_faces: usize,
     heights: [f64; 2],
 }
 fn surface_root(graph: &Graph, root: Id) -> Result<Id, &'static str> {
@@ -652,6 +657,14 @@ fn sample_resolution(
     for patch in interior_patches {
         patch.emit(&mut geometry, |row, col, z| vertex(row, col, z, heights));
     }
+    let clipped_faces = conic_mask::clip(
+        &mut geometry,
+        graph,
+        sampler.divisor_factors(),
+        parameters,
+        x_range,
+        y_range,
+    );
     let tessellation::Geometry {
         triangles,
         wires: mut lines,
@@ -678,6 +691,7 @@ fn sample_resolution(
         samples: count,
         omitted: n * n - count,
         masked_cells,
+        clipped_faces,
         heights,
     })
 }
@@ -715,6 +729,7 @@ fn sample_group(
             samples: 0,
             omitted: 0,
             masked_cells: 0,
+            clipped_faces: 0,
             heights: None,
         };
         match result {
@@ -722,6 +737,7 @@ fn sample_group(
                 layer.samples = mesh.samples;
                 layer.omitted = mesh.omitted;
                 layer.masked_cells = mesh.masked_cells;
+                layer.clipped_faces = mesh.clipped_faces;
                 layer.heights = Some(mesh.heights);
                 meshes.push((index, mesh));
             }
@@ -752,6 +768,7 @@ fn sample_group(
         samples: 0,
         omitted: 0,
         masked_cells: 0,
+        clipped_faces: 0,
         heights,
     };
     let floor = meshes[0].1.lines[meshes[0].1.surface_lines..].to_vec();
@@ -791,6 +808,7 @@ fn sample_group(
         combined.samples += mesh.samples;
         combined.omitted += mesh.omitted;
         combined.masked_cells += mesh.masked_cells;
+        combined.clipped_faces += mesh.clipped_faces;
     }
     combined.surface_lines = combined.lines.len();
     combined.lines.extend(floor);
@@ -916,6 +934,7 @@ fn schedule_sampling(app: &tauri::AppHandle, preview: bool) {
             s.samples = 0;
             s.omitted = 0;
             s.masked_cells = 0;
+            s.clipped_faces = 0;
             s.heights = None;
         }
         s.generation = session.generation();
@@ -972,6 +991,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                         samples,
                         omitted: values.len() - samples,
                         masked_cells: 0,
+                        clipped_faces: 0,
                         heights: curve.heights,
                     })
                 }
@@ -1004,6 +1024,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                 s.samples = mesh.samples;
                 s.omitted = mesh.omitted;
                 s.masked_cells = mesh.masked_cells;
+                s.clipped_faces = mesh.clipped_faces;
                 s.heights = Some(mesh.heights);
                 s.status = if gpu.is_some() {
                     "ready"
@@ -1026,6 +1047,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                 s.samples = 0;
                 s.omitted = 0;
                 s.masked_cells = 0;
+                s.clipped_faces = 0;
                 s.heights = None;
                 s.status = s
                     .layers
@@ -1184,10 +1206,11 @@ fn draw_frame(app: &tauri::AppHandle, playback_only: bool) {
             None
         };
         let region = rect.and_then(|[x, y, w, h]| {
+            // Both captions overlay the viewport. Reserve the header and range controls.
             let top = ((if s.mode == GraphMode::Curve {
-                176.
+                116.
             } else {
-                150. // Header and range controls. The formula overlays the 3D viewport.
+                150.
             }) * scale)
                 .round() as u32;
             let bottom = (64. * scale).round() as u32;
@@ -2342,3 +2365,6 @@ mod interior_curvature_tests {
         assert!(mesh.triangles.len() / 3 < 3 * 128 * 128);
     }
 }
+
+#[cfg(test)]
+mod enclosed_pole_tests;
