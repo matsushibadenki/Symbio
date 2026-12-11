@@ -465,3 +465,26 @@ The mesh heights were read by interpolating the submitted triangles at the same 
 | Before | After |
 | --- | --- |
 | ![Tauri graph with the broad hill taller than the narrow peak](screenshots/interior-peak-before.png) | ![Tauri graph with the narrow peak above the broad hill](screenshots/interior-peak-after.png) |
+
+## Shared-edge ridges and off-grid poles
+
+On Apple Silicon macOS, baseline `ba1f850` and the updated Tauri app each opened a separate test notebook with the expression below. The Graphs tab used the same camera, full playback, and [−5, 5] on both axes. Both meshes used 129×129 lattice points. The Gaussian crest at x = −1.07421875 cuts each horizontal edge one quarter of the way across its cell. The pole follows x = y/4 + 1.713 and misses the lattice corners.
+
+```text
+exp(-2400*(x+1.07421875)^2) + y/4 + 0.0005/(x-y/4-1.713)
+```
+
+| Measurement on the submitted mesh | Before | After |
+| --- | ---: | ---: |
+| Maximum absolute height error at 257 points along the crest | 0.699705150 | 0.000000175 |
+| Triangles crossing the pole | 736 | 0 |
+| Surface wire segments crossing the pole | 40 | 0 |
+| Masked cells | 0 | 160 |
+
+The height comparison includes every transverse lattice boundary and the midpoint between successive boundaries. On the updated mesh all 127 internal boundaries along the crest have four segments with identical xyz endpoints on both sides. Crossing counts use the sign of the analytic denominator at each triangle or wire endpoint. In the Tauri window the serrated crest became continuous and a diagonal gap opened along the pole. The legend reported the same 160 masked cells as the Rust sampler.
+
+| Before | After |
+| --- | --- |
+| ![Tauri surface with a serrated ridge and a filled pole crossing](screenshots/shared-edge-before.png) | ![Tauri surface with a continuous ridge and an open diagonal gap](screenshots/shared-edge-after.png) |
+
+The domain guard compares divisor-factor signs at valid lattice corners. An enclosed pole or several roots of a single nonlinear factor between probes may still be missed. Masking discards whole cells around a detected crossing.

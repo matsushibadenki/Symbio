@@ -4,7 +4,7 @@ use super::Vertex;
 
 const MAX_RISE: f32 = 1.5;
 
-fn short_edge(a: Vertex, b: Vertex) -> bool {
+pub(super) fn short_edge(a: Vertex, b: Vertex) -> bool {
     (a.position[1] - b.position[1]).abs() < MAX_RISE
 }
 
@@ -15,7 +15,7 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
-    fn wire(&mut self, a: Vertex, b: Vertex) {
+    pub(super) fn wire(&mut self, a: Vertex, b: Vertex) {
         self.wires.extend([a, b].map(|mut v| {
             v.position[1] += 0.004;
             v.color = [0.14, 0.28, 0.32];
@@ -51,47 +51,25 @@ impl Geometry {
         midpoints: [Vertex; 5],
         row: usize,
         col: usize,
-        mut sample: impl FnMut(f64, f64) -> Option<Vertex>,
     ) -> bool {
         let [center, top, bottom, left, right] = midpoints;
         let [nw, ne, sw, se] = corners;
         let edges = [
-            (nw, sw, left, [0., 0.], [1., 0.], col.is_multiple_of(4)),
-            (sw, se, bottom, [1., 0.], [1., 1.], false),
-            (se, ne, right, [1., 1.], [0., 1.], false),
-            (ne, nw, top, [0., 1.], [0., 0.], row.is_multiple_of(4)),
+            (nw, sw, left, col.is_multiple_of(4)),
+            (sw, se, bottom, false),
+            (se, ne, right, false),
+            (ne, nw, top, row.is_multiple_of(4)),
         ];
         if center.position[1].abs() > 1.25 || corners.into_iter().any(|v| !short_edge(v, center)) {
             return false;
         }
-        for (a, b, mid, start, end, _) in edges {
-            if short_edge(a, b) {
-                continue;
-            }
-            let mut height_at = |t: f64| {
-                sample(
-                    start[0] + t * (end[0] - start[0]),
-                    start[1] + t * (end[1] - start[1]),
-                )
-                .map(|v| v.position[1])
-            };
-            let (Some(first), Some(last)) = (height_at(0.25), height_at(0.75)) else {
-                return false;
-            };
-            let rise = b.position[1] - a.position[1];
-            let heights = [a.position[1], first, mid.position[1], last, b.position[1]];
-            // A gradual climb distributes its rise across the four intervals.
-            // A reversal or a jump concentrated in one interval leaves a gap.
-            if !short_edge(mid, center)
-                || heights.windows(2).any(|pair| {
-                    let fraction = (pair[1] - pair[0]) / rise;
-                    !(0.0..=0.45).contains(&fraction)
-                })
-            {
-                return false;
-            }
+        if edges
+            .iter()
+            .any(|&(a, b, mid, _)| !short_edge(a, b) && !short_edge(mid, center))
+        {
+            return false;
         }
-        for (a, b, mid, _, _, wire) in edges {
+        for (a, b, mid, wire) in edges {
             if short_edge(a, b) {
                 self.triangles.extend([a, b, center]);
                 if wire {

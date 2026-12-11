@@ -1106,6 +1106,7 @@ impl Graph {
         let mut sampler = NumericSampler {
             root,
             operations: Vec::new(),
+            divisor_factors: Vec::new(),
             values: vec![0.; root + 1],
         };
         let bindings = BTreeMap::new();
@@ -1120,6 +1121,41 @@ impl Graph {
                 sampler.operations.push((id, node));
             }
         }
+        // Track zero-sensitive factors individually: a product or an even
+        // power can retain its sign while one of its factors crosses zero.
+        let mut pending = Vec::new();
+        for &(_, node) in &sampler.operations {
+            match *node {
+                Node::Div(_, denominator) => pending.push(denominator),
+                Node::Pow(base, exponent)
+                    if matches!(
+                        self.nodes[exponent],
+                        Node::Number(_) | Node::Approximate { .. }
+                    ) && sampler.values[exponent] < 0. =>
+                {
+                    pending.push(base)
+                }
+                _ => {}
+            }
+        }
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            match &self.nodes[id] {
+                Node::Mul(a, b) => pending.extend([*a, *b]),
+                Node::Pow(base, exp)
+                    if matches!(self.nodes[*exp], Node::Number(_) | Node::Approximate { .. })
+                        && sampler.values[*exp] > 0. =>
+                {
+                    pending.push(*base)
+                }
+                Node::Call(f, arg) if f == "abs" => pending.push(*arg),
+                Node::Number(_) | Node::Constant(_) | Node::Approximate { .. } => {}
+                _ => sampler.divisor_factors.push(id),
+            }
+        }
         Ok(sampler)
     }
 }
@@ -1127,10 +1163,34 @@ impl Graph {
 pub struct NumericSampler<'a> {
     root: Id,
     operations: Vec<(Id, &'a Node)>,
+    divisor_factors: Vec<Id>,
     values: Vec<f64>,
 }
 
 impl NumericSampler<'_> {
+    pub fn divisor_sign_words(&self) -> usize {
+        self.divisor_factors.len().div_ceil(64)
+    }
+
+    /// Record the side of each denominator zero from the same evaluation as
+    /// the plotted height. Reuse the caller's storage across lattice points.
+    pub fn evaluate_with_divisor_signs(
+        &mut self,
+        vars: &BTreeMap<String, f64>,
+        signs: &mut [u64],
+    ) -> Result<f64> {
+        if signs.len() != self.divisor_sign_words() {
+            return Err(Error::Invalid("divisor sign buffer".into()));
+        }
+        let height = self.evaluate(vars)?;
+        for (word, factors) in signs.iter_mut().zip(self.divisor_factors.chunks(64)) {
+            *word = factors.iter().enumerate().fold(0, |bits, (i, &id)| {
+                bits | (u64::from(self.values[id].is_sign_negative()) << i)
+            });
+        }
+        Ok(height)
+    }
+
     pub fn evaluate(&mut self, vars: &BTreeMap<String, f64>) -> Result<f64> {
         for &(id, node) in &self.operations {
             self.values[id] = node.scalar_value(vars, |child| self.values[child])?;

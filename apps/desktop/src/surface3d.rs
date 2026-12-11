@@ -1,4 +1,5 @@
 //! Rust-owned surface selection, sampling, camera and native renderer.
+mod edges;
 mod tessellation;
 use super::{
     UiError, error,
@@ -385,7 +386,8 @@ fn sample_resolution(
     let mut bindings = parameters.clone();
     bindings.insert("x".into(), 0.);
     bindings.insert("y".into(), 0.);
-    let mut evaluate = |row: f64, col: f64| {
+    let words = sampler.divisor_sign_words();
+    let mut sample_point = |row: f64, col: f64, signs: Option<&mut [u64]>| {
         let x = x_range[0] + (x_range[1] - x_range[0]) * col / steps as f64;
         let y = y_range[0] + (y_range[1] - y_range[0]) * row / steps as f64;
         if !accepts(assumptions.get("x"), x) || !accepts(assumptions.get("y"), y) {
@@ -393,29 +395,51 @@ fn sample_resolution(
         }
         *bindings.get_mut("x").unwrap() = x;
         *bindings.get_mut("y").unwrap() = y;
-        sampler
-            .evaluate(&bindings)
-            .ok()
-            .filter(|z| z.is_finite() && z.abs() <= 1e12)
+        match signs {
+            Some(buffer) => sampler.evaluate_with_divisor_signs(&bindings, buffer),
+            None => sampler.evaluate(&bindings),
+        }
+        .ok()
+        .filter(|z| z.is_finite() && z.abs() <= 1e12)
     };
     let n = steps + 1;
     let mut values = vec![None; n * n];
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
     let mut count = 0;
+    // Only two lattice rows are needed to compare every defined corner's
+    // divisor signs. Keep distinct factors independent even in long products.
+    let mut signs = vec![0u64; 2 * n * words];
+    let mut pole_cells = vec![false; steps * steps];
     for i in 0..n {
         for j in 0..n {
-            if let Some(z) = evaluate(i as f64, j as f64) {
+            let offset = ((i % 2) * n + j) * words;
+            if let Some(z) =
+                sample_point(i as f64, j as f64, Some(&mut signs[offset..offset + words]))
+            {
                 values[i * n + j] = Some(z);
                 min = min.min(z);
                 max = max.max(z);
                 count += 1;
+            }
+            if words > 0 && i > 0 && j > 0 {
+                let mut sides = [(i - 1, j - 1), (i - 1, j), (i, j - 1), (i, j)]
+                    .into_iter()
+                    .filter(|&(r, c)| values[r * n + c].is_some())
+                    .map(|(r, c)| {
+                        let start = ((r % 2) * n + c) * words;
+                        &signs[start..start + words]
+                    });
+                if let Some(first) = sides.next() {
+                    pole_cells[(i - 1) * steps + j - 1] = sides.any(|side| side != first);
+                }
             }
         }
     }
     if count == 0 {
         return Err("domain_error");
     }
+    let mut evaluate = |r, c| sample_point(r, c, None);
     let span = max - min;
     // Global curvature heuristic: bound refinement to one extra level. Missing
     // samples do not imply smoothness, and this is not a numerical certificate.
@@ -458,6 +482,8 @@ fn sample_resolution(
     let lattice_range = [min, max];
     let mut heights = lattice_range;
     let mut interior_patches = Vec::new();
+    let mut ridge_patches = Vec::new();
+    let shared_edges = edges::Edges::sample(steps, &values, span, &mut evaluate);
     // In (column, row) order. The center and edge heights are also patch vertices.
     const MIDPOINTS: [[f64; 2]; 5] = [[0.5, 0.5], [0.5, 0.], [0.5, 1.], [0., 0.5], [1., 0.5]];
     const CENTROIDS: [[f64; 2]; 2] = [[1. / 3., 1. / 3.], [2. / 3., 2. / 3.]];
@@ -465,6 +491,22 @@ fn sample_resolution(
     let mut masked_cells = 0;
     for i in 0..steps {
         for j in 0..steps {
+            let edges = shared_edges.cell(i, j);
+            if pole_cells[i * steps + j] || edges.iter().any(|e| e.probes.contains(&None)) {
+                if steps == STEPS && count == n * n {
+                    return sample_resolution(
+                        graph,
+                        root,
+                        steps * 2,
+                        assumptions,
+                        x_range,
+                        y_range,
+                        parameters,
+                    );
+                }
+                masked_cells += 1;
+                continue;
+            }
             let corners = [
                 values[i * n + j],
                 values[i * n + j + 1],
@@ -474,7 +516,13 @@ fn sample_resolution(
             let mut probes = [0.; 7];
             let mut valid = true;
             for (probe, [u, v]) in MIDPOINTS.into_iter().chain(CENTROIDS).enumerate() {
-                let z = evaluate(i as f64 + v, j as f64 + u);
+                let z = match probe {
+                    1 => edges[3].probes[1],
+                    2 => edges[1].probes[1],
+                    3 => edges[0].probes[1],
+                    4 => edges[2].probes[1],
+                    _ => evaluate(i as f64 + v, j as f64 + u),
+                };
                 if steps == STEPS && count == n * n {
                     let weights = [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v];
                     let expected = corners
@@ -515,23 +563,54 @@ fn sample_resolution(
             let offsets = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)];
             let points =
                 std::array::from_fn(|k| corners[k].map(|z| at(offsets[k].0, offsets[k].1, z)));
-            if let [Some(a), Some(b), Some(c), Some(d)] = points
-                && tessellation::needs_refinement([a, b, c, d])
-            {
+            let ridge = edges.iter().any(|edge| edge.ridge);
+            let [Some(nw), Some(ne), Some(sw), Some(se)] = points else {
+                if ridge {
+                    masked_cells += 1;
+                } else {
+                    geometry.regular(points, i, j);
+                }
+                continue;
+            };
+            let corners = corners.map(Option::unwrap);
+            // Use canonical increasing-coordinate order for both incident cells.
+            let endpoints = [(0, 2), (2, 3), (1, 3), (0, 1)];
+            let steep = [(nw, sw), (sw, se), (ne, se), (nw, ne)]
+                .map(|(a, b)| !tessellation::short_edge(a, b));
+            if endpoints.iter().enumerate().any(|(side, &(a, b))| {
+                steep[side] && !edges[side].ridge && !edges[side].gradual(corners[a], corners[b])
+            }) {
+                masked_cells += 1;
+                continue;
+            }
+            if ridge {
+                if let Some(patch) = edges::RidgePatch::sample(
+                    i,
+                    j,
+                    corners,
+                    edges,
+                    steep,
+                    [probes[0], probes[5], probes[6]],
+                    &mut evaluate,
+                ) {
+                    patch.include_heights(&mut heights);
+                    ridge_patches.push(patch);
+                } else {
+                    masked_cells += 1;
+                }
+            } else if tessellation::needs_refinement([nw, ne, sw, se]) {
                 let mids = std::array::from_fn(|k| {
                     let [col, row] = MIDPOINTS[k];
                     at(row, col, probes[k])
                 });
-                if !geometry.steep([a, b, c, d], mids, i, j, |row, col| {
-                    evaluate(i as f64 + row, j as f64 + col).map(|z| at(row, col, z))
-                }) {
+                if !geometry.steep([nw, ne, sw, se], mids, i, j) {
                     masked_cells += 1;
                 }
-            } else if let [Some(a), Some(b), Some(c), Some(d)] = corners {
+            } else {
                 let patch = tessellation::InteriorPatch {
                     row: i,
                     col: j,
-                    corners: [a, b, c, d],
+                    corners,
                     interior: [probes[0], probes[5], probes[6]],
                 };
                 if !patch.needs_refinement(span) {
@@ -547,8 +626,6 @@ fn sample_resolution(
                     heights[1] = heights[1].max(z);
                 }
                 interior_patches.push(patch);
-            } else {
-                geometry.regular(points, i, j);
             }
         }
     }
@@ -569,6 +646,9 @@ fn sample_resolution(
         for v in &mut geometry.wires {
             v.position[1] = rescale(v.position[1] - 0.004) + 0.004;
         }
+    }
+    for patch in ridge_patches {
+        patch.emit(&mut geometry, |row, col, z| vertex(row, col, z, heights));
     }
     for patch in interior_patches {
         patch.emit(&mut geometry, |row, col, z| vertex(row, col, z, heights));
@@ -2055,6 +2135,12 @@ mod interior_curvature_tests {
     fn height_at(mesh: &Mesh, target: [f64; 2]) -> Option<f64> {
         let cross = |x: f64, y: f64, u: f64, v: f64| x * v - y * u;
         for face in mesh.triangles.as_chunks::<3>().0 {
+            if [0, 2].into_iter().zip(target).any(|(axis, value)| {
+                face.iter().all(|v| f64::from(v.position[axis]) < value)
+                    || face.iter().all(|v| f64::from(v.position[axis]) > value)
+            }) {
+                continue;
+            }
             let [a, b, c] = face.map(|v| v.position.map(f64::from));
             let det = cross(b[0] - a[0], b[2] - a[2], c[0] - a[0], c[2] - a[2]);
             let u = cross(target[0] - a[0], target[1] - a[2], c[0] - a[0], c[2] - a[2]) / det;
@@ -2067,6 +2153,117 @@ mod interior_curvature_tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn a_transverse_ridge_survives_without_a_sloping_background() {
+        let mut g = Graph::default();
+        let root = symbio_core::parser::parse(&mut g, "exp(-2400*(y+1.07421875)^2)").unwrap();
+        let mesh = sample(
+            &g,
+            root,
+            &BTreeMap::new(),
+            [-5., 5.],
+            [-5., 5.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        for x in [-1.5, 0., 1.25] {
+            assert!((height_at(&mesh, [x, -1.07421875 / 2.5]).unwrap() - 1.).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn positive_denominator_with_an_even_order_pole_is_not_bridged() {
+        let mut g = Graph::default();
+        let root = symbio_core::parser::parse(&mut g, "y+0.0000001/(x-0.123)^2").unwrap();
+        let mesh = sample_resolution(
+            &g,
+            root,
+            8,
+            &BTreeMap::new(),
+            [0., 1.],
+            [0., 1.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mesh.masked_cells, 8);
+        assert!(height_at(&mesh, [-2. + 4. * 0.123, 0.]).is_none());
+    }
+
+    #[test]
+    fn a_quarter_cell_ridge_is_continuous_and_an_oblique_pole_stays_open() {
+        let mut graph = Graph::default();
+        let root = symbio_core::parser::parse(
+            &mut graph,
+            "exp(-2400*(x+1.07421875)^2)+y/4+0.0005/(x-y/4-1.713)",
+        )
+        .unwrap();
+        let mesh = sample(
+            &graph,
+            root,
+            &BTreeMap::new(),
+            [-5., 5.],
+            [-5., 5.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let x = -1.07421875;
+        let mut max_error: f64 = 0.;
+        for k in 0..=256 {
+            let y = -5. + 10. * f64::from(k) / 256.;
+            let plotted = height_at(&mesh, [x / 2.5, y / 2.5]).unwrap();
+            let exact = 1. + y / 4. + 0.0005 / (x - y / 4. - 1.713);
+            max_error = max_error.max((plotted - exact).abs());
+        }
+        let crosses = |face: &[Vertex]| {
+            let side = |v: &Vertex| {
+                2.5 * (f64::from(v.position[0]) - f64::from(v.position[2]) / 4.) - 1.713
+            };
+            face.iter().any(|v| side(v) > 0.) && face.iter().any(|v| side(v) < 0.)
+        };
+        let faces = mesh
+            .triangles
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|t| crosses(t.as_slice()))
+            .count();
+        let wires = mesh.lines[..mesh.surface_lines]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|l| crosses(l.as_slice()))
+            .count();
+        eprintln!(
+            "ridge max error={max_error:.9}, crossing triangles={faces}, crossing wires={wires}, masked={}, samples={}",
+            mesh.masked_cells, mesh.samples
+        );
+        // Inspect both sides of every internal seam in the ridge's lattice
+        // column. Compare the full xyz endpoints submitted to the GPU.
+        let mut segments = BTreeMap::new();
+        for face in mesh.triangles.as_chunks::<3>().0 {
+            for k in 0..3 {
+                let a = face[k].position;
+                let b = face[(k + 1) % 3].position;
+                let row = (a[2] + 2.) * 32.;
+                if a[2] == b[2]
+                    && row.fract() == 0.
+                    && (1.0..=127.0).contains(&row)
+                    && a[0].min(b[0]) >= -0.4375
+                    && a[0].max(b[0]) <= -0.40625
+                {
+                    let pair = if a[0] < b[0] { [a, b] } else { [b, a] };
+                    *segments
+                        .entry(pair.map(|p| p.map(f32::to_bits)))
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+        assert_eq!(segments.len(), 127 * 4);
+        assert!(segments.values().all(|&incident| incident == 2));
+        assert!(max_error < 1e-6);
+        assert_eq!((faces, wires), (0, 0));
     }
 
     #[test]
