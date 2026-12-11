@@ -1,12 +1,12 @@
-//! For a divisor w₁u² + w₂v² − level, affine u and v attain their extrema
-//! at the vertices. Enclose each square independently and clip only leaves
-//! that can contain zero. This also catches an ellipse wholly inside a face.
+//! Clip the existing height interpolation around denominator zeros. Quadratic
+//! factors use completed squares; cubic and quartic factors use interval bounds.
 use super::{Graph, Id, Node, Vertex, tessellation::Geometry};
 use std::collections::BTreeMap;
 
 type Affine = [f64; 3]; // x coefficient, y coefficient, constant
 
-mod quadratic;
+mod polynomial;
+mod quartic;
 
 struct Conic {
     axes: [(f64, Affine); 2],
@@ -36,6 +36,7 @@ impl Conic {
 
 struct Mask {
     conics: Vec<Conic>,
+    quartics: Vec<quartic::Quartic>,
     x: [f64; 2],
     y: [f64; 2],
 }
@@ -49,6 +50,12 @@ fn midpoint(a: Vertex, b: Vertex) -> Vertex {
 
 impl Mask {
     fn touches<const N: usize>(&self, vertices: [Vertex; N]) -> bool {
+        if !self.quartics.is_empty() {
+            let bounds = quartic::Bounds::of(vertices);
+            if self.quartics.iter().any(|q| q.may_vanish(bounds)) {
+                return true;
+            }
+        }
         let points = vertices.map(|v| {
             let world = |axis: usize, r: [f64; 2]| {
                 r[0] + (r[1] - r[0]) * ((f64::from(v.position[axis]) + 2.) / 4.)
@@ -105,29 +112,43 @@ pub(super) fn clip(
     x: [f64; 2],
     y: [f64; 2],
 ) -> usize {
-    let conics: Vec<_> = factors
-        .iter()
-        .filter_map(|&id| quadratic::read_conic(graph, id, params))
-        .collect();
-    if conics.is_empty() {
+    let mut conics = Vec::new();
+    let mut quartics = Vec::new();
+    for &id in factors {
+        let Some(poly) = polynomial::read(graph, id, params) else {
+            continue;
+        };
+        if poly.degree() >= 3 {
+            if let Some(q) = quartic::Quartic::new(poly, x, y) {
+                quartics.push(q);
+            }
+        } else if let Some(q) = poly.conic() {
+            conics.push(q);
+        }
+    }
+    if conics.is_empty() && quartics.is_empty() {
         return 0;
     }
-    let mask = Mask { conics, x, y };
-    // Clip the existing height interpolation, preserving shared edges and the
-    // sampler's previous domain decisions. Never alter the axes or floor.
-    const DEPTH: u8 = 6;
+    // Keep the narrow interior of subcell loops while bounding extra geometry.
+    let depth = if quartics.is_empty() { 6 } else { 8 };
+    let mask = Mask {
+        conics,
+        quartics,
+        x,
+        y,
+    };
     let faces = std::mem::take(&mut geometry.triangles);
     geometry.triangles.reserve(faces.len());
-    // Cap extra mesh storage for many conics or ill-conditioned coefficients.
+    // Cap extra mesh storage for many poles or ill-conditioned coefficients.
     // Once exhausted, discard unresolved faces and keep processing safe ones.
     let mut budget = 64 * 1024;
     let mut clipped = 0;
     for &face in faces.as_chunks::<3>().0 {
-        clipped += usize::from(mask.face(face, DEPTH, &mut budget, &mut geometry.triangles));
+        clipped += usize::from(mask.face(face, depth, &mut budget, &mut geometry.triangles));
     }
     let lines = std::mem::take(&mut geometry.wires);
     for &line in lines.as_chunks::<2>().0 {
-        mask.wire(line, DEPTH, &mut geometry.wires);
+        mask.wire(line, depth, &mut geometry.wires);
     }
     clipped
 }

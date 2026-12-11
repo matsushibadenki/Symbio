@@ -1,6 +1,6 @@
 //! Rust-owned surface selection, sampling, camera and native renderer.
-mod conic_mask;
 mod edges;
+mod pole_mask;
 mod tessellation;
 use super::{
     UiError, error,
@@ -657,7 +657,7 @@ fn sample_resolution(
     for patch in interior_patches {
         patch.emit(&mut geometry, |row, col, z| vertex(row, col, z, heights));
     }
-    let clipped_faces = conic_mask::clip(
+    let clipped_faces = pole_mask::clip(
         &mut geometry,
         graph,
         sampler.divisor_factors(),

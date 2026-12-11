@@ -558,3 +558,29 @@ On Apple Silicon macOS the same Tauri development build opened the two notebooks
 | ![Native graph of the two squared denominators](screenshots/quadratic-poles-squares.png) | ![Native graph of the equivalent expanded denominators](screenshots/quadratic-poles-expanded.png) |
 
 The polynomial reader handles degree at most two, including xy terms, constant division and bound scalar parameters. It normalizes the sign and completes squares before converting the clipping geometry to float64. A regression with a center at x = 100,000,000 distinguishes a zero minimum from minima shifted by ±10⁻⁹. Surface heights and the original sampling guards still use float64.
+
+## Closed quartic poles
+
+The baseline (`0ecf1e9`) and updated macOS Tauri apps plotted the following expression on [−5, 5]². Both used 65×65 lattice points. The entire quartic curve lies in the cell [0, 0.15625]², whose four corners have positive denominators.
+
+```text
+y/4 + 0.000000000001 / ((x-0.079)^4 + (y-0.075)^4 - 0.045^4)
+```
+
+| Measurement in the containing cell | Before | After |
+| --- | ---: | ---: |
+| Triangles intersecting the singular curve | 2 | 0 |
+| Projected area drawn inside the curve | 100% | 98.59% |
+| Projected area drawn outside the curve | 100% | 99.32% |
+| Entire cell area drawn | 100% | 99.09% |
+| Whole cells masked in the plot | 0 | 0 |
+
+Both original triangles covered the whole cell, including the singularity. To measure crossings independently of the renderer, the test finds the minimum and maximum of the sum of fourth powers on each submitted triangle. The maximum occurs at a vertex. For the minimum it checks the center and minimizes along each edge using the monotone directional derivative. The percentages compare projected triangle areas to the reference interior and exterior areas, integrating the squared polar radius for the interior.
+
+Only the display mesh is clipped. Heights retain the existing float64 sampling. Polynomial coefficients are transformed into viewport coordinates with rational arithmetic. The renderer first bounds the polynomial directly, then re-expands it at the center of any ambiguous box, grouping like powers before interval evaluation. Both bounds use outward rounding. A quartic mesh can subdivide a candidate face eight levels, subject to the shared limit of 65,536 face splits. Remaining uncertain leaves stay open.
+
+| Tauri before | Tauri after |
+| --- | --- |
+| ![Quartic loop covered by two uncut faces](screenshots/quartic-loop-before.png) | ![Same Tauri view with two locally clipped faces](screenshots/quartic-loop-after.png) |
+
+The native windows used the same notebook, viewport, camera and playback position. The updated legend reported two locally clipped source faces. Within the central 880×374-pixel portion of the plot, the changed pixels occupied an 18×12-pixel box at the loop. The gap is subpixel in places at this scale. The mesh test measures the interior and exterior coverage independently of screen resolution. Another regression checks both wire crossings and their regular midpoint for a rotated mixed-term quartic on unequal axis ranges, in factored and expanded notation. Making its minimum positive leaves the mesh unclipped.

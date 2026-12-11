@@ -182,3 +182,145 @@ fn rotated_parameterized_ellipse_clips_wires_and_keeps_a_positive_denominator() 
         }
     }
 }
+
+const QUARTIC: &str = "y/4+0.000000000001/((x-0.079)^4+(y-0.075)^4-0.045^4)";
+
+// For x⁴+y⁴ the maximum on a triangle occurs at a vertex. The minimum
+// occurs at the origin or on an edge, whose directional derivative is monotone.
+fn fourth_power_range(p: [[f64; 2]; 3]) -> [f64; 2] {
+    let value = |[x, y]: [f64; 2]| x.powi(4) + y.powi(4);
+    let max = p.into_iter().map(value).fold(0., f64::max);
+    let sides = [cross(p[0], p[1]), cross(p[1], p[2]), cross(p[2], p[0])];
+    if sides.iter().all(|s| *s >= 0.) || sides.iter().all(|s| *s <= 0.) {
+        return [0., max];
+    }
+    let mut min = f64::INFINITY;
+    for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+        let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        let at = |t: f64| [a[0] + t * dx, a[1] + t * dy];
+        let (mut low, mut high) = (0., 1.);
+        for _ in 0..48 {
+            let mid = (low + high) / 2.;
+            let [x, y] = at(mid);
+            if dx * x.powi(3) + dy * y.powi(3) < 0. {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        min = min.min(value(at((low + high) / 2.)));
+    }
+    [min, max]
+}
+
+#[test]
+fn quartic_loop_preserves_both_sides() {
+    let mesh = pole_mesh(QUARTIC);
+    let step = 10. / 64.;
+    assert_eq!(mesh.samples, 65 * 65);
+    let radius = 0.045_f64;
+    let mut area = [0.; 3]; // entirely inside, entirely outside, bridging
+    let mut bridges = 0;
+    for face in mesh.triangles.as_chunks::<3>().0 {
+        let p = face.map(|v| {
+            [
+                2.5 * f64::from(v.position[0]),
+                2.5 * f64::from(v.position[2]),
+            ]
+        });
+        if !p.iter().flatten().all(|v| (0. ..=step).contains(v)) {
+            continue;
+        }
+        let size = cross(
+            [p[1][0] - p[0][0], p[1][1] - p[0][1]],
+            [p[2][0] - p[0][0], p[2][1] - p[0][1]],
+        )
+        .abs()
+            / 2.;
+        let [min, max] = fourth_power_range(p.map(|[x, y]| [x - 0.079, y - 0.075]));
+        let side = if max < radius.powi(4) {
+            0
+        } else if min > radius.powi(4) {
+            1
+        } else {
+            bridges += 1;
+            2
+        };
+        area[side] += size;
+    }
+    // Integrate the squared polar radius of the reference curve over a quadrant.
+    let angle_step = std::f64::consts::FRAC_PI_2 / 1024.;
+    let inside = 2.
+        * radius.powi(2)
+        * angle_step
+        * (0..1024)
+            .map(|i| {
+                let (s, c) = ((f64::from(i) + 0.5) * angle_step).sin_cos();
+                1. / (s.powi(4) + c.powi(4)).sqrt()
+            })
+            .sum::<f64>();
+    println!(
+        "bridges={bridges} cell coverage={} unbridged inside={} outside={} clipped={} masked={}",
+        area.iter().sum::<f64>() / step.powi(2),
+        area[0] / inside,
+        area[1] / (step.powi(2) - inside),
+        mesh.clipped_faces,
+        mesh.masked_cells
+    );
+    assert_eq!(bridges, 0);
+    assert!(area[0] / inside > 0.98 && area[1] / (step.powi(2) - inside) > 0.99);
+    assert_eq!(mesh.clipped_faces, 2);
+    assert_eq!(mesh.masked_cells, 0);
+}
+
+#[test]
+fn mixed_quartic_clips_wires_and_leaves_positive_minima_intact() {
+    let mut graph = Graph::default();
+    let a = 0.043_f64;
+    let r = 0.021_f64;
+    for denominator in [
+        "(x-a+y)^4+(x-a-y)^4-k",
+        "2*x^4-8*a*x^3+12*a^2*x^2-8*a^3*x+2*a^4+12*x^2*y^2-24*a*x*y^2+12*a^2*y^2+2*y^4-k",
+    ] {
+        let root = symbio_core::parser::parse(
+            &mut graph,
+            &format!("y/4+0.00000000000001/({denominator})"),
+        )
+        .unwrap();
+        for k in [2. * r.powi(4), -2. * r.powi(4)] {
+            let params = BTreeMap::from([("a".into(), a), ("k".into(), k)]);
+            // Unequal ranges and a translated x viewport also exercise
+            // the exact change of coordinates used by the range test.
+            let mesh = sample(
+                &graph,
+                root,
+                &BTreeMap::new(),
+                [-3., 5.],
+                [-2., 2.],
+                &params,
+            )
+            .unwrap();
+            assert_eq!(mesh.clipped_faces > 0, k > 0.);
+            for x in [a - r, a, a + r] {
+                let covered = mesh.lines[..mesh.surface_lines]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|[p, q]| {
+                        let [l, h] = [p, q].map(|v| 1. + 2. * f64::from(v.position[0]));
+                        p.position[2] == 0.
+                            && q.position[2] == 0.
+                            && (l.min(h)..=l.max(h)).contains(&x)
+                    });
+                assert_eq!(
+                    covered,
+                    k < 0. || x == a,
+                    "{denominator} k={k} x={x} samples={} masked={} clipped={}",
+                    mesh.samples,
+                    mesh.masked_cells,
+                    mesh.clipped_faces
+                );
+            }
+        }
+    }
+}

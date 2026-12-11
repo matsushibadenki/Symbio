@@ -1,4 +1,4 @@
-//! Collect bivariate polynomials through degree two before converting to GPU
+//! Collect bivariate polynomials through degree four before converting to GPU
 //! coordinates. Exact completion of squares distinguishes a point from a tiny
 //! ellipse or a strictly positive minimum even after a large translation.
 use super::{BTreeMap, Conic, Graph, Id, Node};
@@ -6,61 +6,60 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use symbio_core::graph::Rational;
 
 #[derive(Clone, Default)]
-struct Quadratic {
-    // 1, x, y, x², xy, y²
-    coefficients: [Rational; 6],
+pub(super) struct Polynomial {
+    pub(super) terms: BTreeMap<(usize, usize), Rational>,
 }
 
-impl Quadratic {
-    fn term(index: usize, value: Rational) -> Self {
-        let mut polynomial = Self::default();
-        polynomial.coefficients[index] = value;
-        polynomial
-    }
-
-    fn constant(&self) -> Option<&Rational> {
-        self.coefficients[1..]
-            .iter()
-            .all(Zero::is_zero)
-            .then_some(&self.coefficients[0])
-    }
-
-    fn scale(&self, k: &Rational) -> Self {
+impl Polynomial {
+    fn term(index: (usize, usize), value: Rational) -> Self {
         Self {
-            coefficients: std::array::from_fn(|i| &self.coefficients[i] * k),
+            terms: BTreeMap::from([(index, value)]),
         }
+    }
+
+    fn constant(&self) -> Option<Rational> {
+        if self.terms.keys().any(|&index| index != (0, 0)) {
+            return None;
+        }
+        Some(self.terms.get(&(0, 0)).cloned().unwrap_or_default())
+    }
+
+    fn add(&mut self, other: Self, subtract: bool) {
+        for (index, value) in other.terms {
+            let c = self.terms.entry(index).or_default();
+            if subtract {
+                *c -= value;
+            } else {
+                *c += value;
+            }
+        }
+        self.terms.retain(|_, v| !v.is_zero());
     }
 
     fn product(&self, other: &Self) -> Option<Self> {
-        if let Some(k) = self.constant() {
-            return Some(other.scale(k));
+        let mut result = Self::default();
+        for (&(i, j), a) in &self.terms {
+            for (&(k, l), b) in &other.terms {
+                if i + j + k + l > 4 {
+                    return None;
+                }
+                *result.terms.entry((i + k, j + l)).or_default() += a * b;
+            }
         }
-        if let Some(k) = other.constant() {
-            return Some(self.scale(k));
-        }
-        if self.coefficients[3..]
-            .iter()
-            .chain(&other.coefficients[3..])
-            .any(|v| !v.is_zero())
-        {
-            return None;
-        }
-        let [a, x, y, ..] = &self.coefficients;
-        let [b, u, v, ..] = &other.coefficients;
-        Some(Self {
-            coefficients: [
-                a * b,
-                a * u + b * x,
-                a * v + b * y,
-                x * u,
-                x * v + y * u,
-                y * v,
-            ],
-        })
+        result.terms.retain(|_, v| !v.is_zero());
+        Some(result)
     }
 
-    fn conic(self) -> Option<Conic> {
-        let mut coefficients = self.coefficients;
+    pub(super) fn degree(&self) -> usize {
+        self.terms.keys().map(|(i, j)| i + j).max().unwrap_or(0)
+    }
+
+    pub(super) fn conic(mut self) -> Option<Conic> {
+        if self.degree() != 2 {
+            return None;
+        }
+        let mut coefficients = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)]
+            .map(|key| self.terms.remove(&key).unwrap_or_default());
         if coefficients[3].is_negative() {
             coefficients = coefficients.map(|n| -n);
         }
@@ -109,28 +108,21 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn polynomial(&mut self, id: Id) -> Option<Quadratic> {
+    fn polynomial(&mut self, id: Id) -> Option<Polynomial> {
         self.remaining = self.remaining.checked_sub(1)?;
         let node = &self.graph.nodes[id];
         let polynomial = match node {
-            Node::Number(_) => Quadratic::term(0, self.graph.value(id)?),
-            Node::Symbol(name) if name == "x" => Quadratic::term(1, Rational::one()),
-            Node::Symbol(name) if name == "y" => Quadratic::term(2, Rational::one()),
-            Node::Symbol(_) | Node::Approximate { .. } | Node::Constant(_) => Quadratic::term(
-                0,
+            Node::Number(_) => Polynomial::term((0, 0), self.graph.value(id)?),
+            Node::Symbol(name) if name == "x" => Polynomial::term((1, 0), Rational::one()),
+            Node::Symbol(name) if name == "y" => Polynomial::term((0, 1), Rational::one()),
+            Node::Symbol(_) | Node::Approximate { .. } | Node::Constant(_) => Polynomial::term(
+                (0, 0),
                 Rational::from_float(self.graph.numeric(id, self.params).ok()?)?,
             ),
             Node::Add(a, b) | Node::Sub(a, b) => {
                 let mut left = self.polynomial(*a)?;
                 let right = self.polynomial(*b)?;
-                let subtract = matches!(node, Node::Sub(..));
-                for (l, r) in left.coefficients.iter_mut().zip(right.coefficients) {
-                    if subtract {
-                        *l -= r;
-                    } else {
-                        *l += r;
-                    }
-                }
+                left.add(right, matches!(node, Node::Sub(..)));
                 left
             }
             Node::Mul(a, b) => self.polynomial(*a)?.product(&self.polynomial(*b)?)?,
@@ -140,38 +132,43 @@ impl Reader<'_> {
                 if k.is_zero() {
                     return None;
                 }
-                self.polynomial(*a)?.scale(&k.recip())
+                let mut p = self.polynomial(*a)?;
+                for value in p.terms.values_mut() {
+                    *value /= &k;
+                }
+                p
             }
             Node::Pow(a, b) => {
                 let exponent = self.polynomial(*b)?;
                 let k = exponent.constant()?;
                 let base = self.polynomial(*a)?;
-                if k.is_one() {
-                    base
-                } else if *k == Rational::from_integer(2.into()) {
-                    base.product(&base)?
-                } else {
+                let power = k.to_u8()?;
+                if !k.is_integer() || !(1..=4).contains(&power) {
                     return None;
                 }
+                let mut result = base.clone();
+                for _ in 1..power {
+                    result = result.product(&base)?;
+                }
+                result
             }
             _ => return None,
         };
         polynomial
-            .coefficients
-            .iter()
+            .terms
+            .values()
             .all(|r| r.numer().bits() <= 4096 && r.denom().bits() <= 4096)
             .then_some(polynomial)
     }
 }
 
-pub(super) fn read_conic(graph: &Graph, id: Id, params: &BTreeMap<String, f64>) -> Option<Conic> {
+pub(super) fn read(graph: &Graph, id: Id, params: &BTreeMap<String, f64>) -> Option<Polynomial> {
     Reader {
         graph,
         params,
         remaining: 192,
     }
-    .polynomial(id)?
-    .conic()
+    .polynomial(id)
 }
 
 #[cfg(test)]
@@ -181,7 +178,9 @@ mod tests {
     fn level(source: &str) -> Option<f64> {
         let mut graph = Graph::default();
         let root = symbio_core::parser::parse(&mut graph, source).unwrap();
-        read_conic(&graph, root, &BTreeMap::new()).map(|c| c.level)
+        read(&graph, root, &BTreeMap::new())?
+            .conic()
+            .map(|c| c.level)
     }
 
     #[test]
