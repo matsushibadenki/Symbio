@@ -1,4 +1,5 @@
 //! Rust-owned surface selection, sampling, camera and native renderer.
+mod tessellation;
 use super::{
     UiError, error,
     layout::Panel,
@@ -384,10 +385,18 @@ fn sample_resolution(
     let mut bindings = parameters.clone();
     bindings.insert("x".into(), 0.);
     bindings.insert("y".into(), 0.);
-    let mut evaluate = |x, y| {
+    let mut evaluate = |row: f64, col: f64| {
+        let x = x_range[0] + (x_range[1] - x_range[0]) * col / steps as f64;
+        let y = y_range[0] + (y_range[1] - y_range[0]) * row / steps as f64;
+        if !accepts(assumptions.get("x"), x) || !accepts(assumptions.get("y"), y) {
+            return None;
+        }
         *bindings.get_mut("x").unwrap() = x;
         *bindings.get_mut("y").unwrap() = y;
-        sampler.evaluate(&bindings)
+        sampler
+            .evaluate(&bindings)
+            .ok()
+            .filter(|z| z.is_finite() && z.abs() <= 1e12)
     };
     let n = steps + 1;
     let mut values = vec![None; n * n];
@@ -396,15 +405,7 @@ fn sample_resolution(
     let mut count = 0;
     for i in 0..n {
         for j in 0..n {
-            let x = x_range[0] + (x_range[1] - x_range[0]) * j as f64 / steps as f64;
-            let y = y_range[0] + (y_range[1] - y_range[0]) * i as f64 / steps as f64;
-            if !accepts(assumptions.get("x"), x) || !accepts(assumptions.get("y"), y) {
-                continue;
-            }
-            if let Ok(z) = evaluate(x, y)
-                && z.is_finite()
-                && z.abs() <= 1e12
-            {
+            if let Some(z) = evaluate(i as f64, j as f64) {
                 values[i * n + j] = Some(z);
                 min = min.min(z);
                 max = max.max(z);
@@ -438,10 +439,27 @@ fn sample_resolution(
             );
         }
     }
-    // Probe the diagonal midpoint, four edge midpoints and both triangle
-    // centroids. Keep the validity mask for mesh emission so final-grid probes
-    // are evaluated once. Work is bounded to seven probes per cell per level.
-    let mut valid_cells = vec![true; steps * steps];
+    let flat = span == 0.;
+    let vertex = |i: f64, j: f64, z: f64| {
+        let t = if flat { 0.5 } else { ((z - min) / span) as f32 };
+        Vertex {
+            position: [
+                -2. + 4. * j as f32 / steps as f32,
+                if flat { 0. } else { (t - 0.5) * 2.5 },
+                -2. + 4. * i as f32 / steps as f32,
+            ],
+            color: [
+                0.10 + 0.55 * t,
+                0.38 + 0.34 * (1. - (t * 2. - 1.).abs()),
+                0.57 + 0.21 * (1. - t),
+            ],
+        }
+    };
+    // In (column, row) order. The center and edge heights are also patch vertices.
+    const MIDPOINTS: [[f64; 2]; 5] = [[0.5, 0.5], [0.5, 0.], [0.5, 1.], [0., 0.5], [1., 0.5]];
+    const CENTROIDS: [[f64; 2]; 2] = [[1. / 3., 1. / 3.], [2. / 3., 2. / 3.]];
+    let mut geometry = tessellation::Geometry::default();
+    let mut masked_cells = 0;
     for i in 0..steps {
         for j in 0..steps {
             let corners = [
@@ -450,25 +468,10 @@ fn sample_resolution(
                 values[(i + 1) * n + j],
                 values[(i + 1) * n + j + 1],
             ];
-            for [u, v] in [
-                [0.5, 0.5],
-                [0.5, 0.],
-                [0.5, 1.],
-                [0., 0.5],
-                [1., 0.5],
-                [1. / 3., 1. / 3.],
-                [2. / 3., 2. / 3.],
-            ] {
-                let x = x_range[0] + (x_range[1] - x_range[0]) * (j as f64 + u) / steps as f64;
-                let y = y_range[0] + (y_range[1] - y_range[0]) * (i as f64 + v) / steps as f64;
-                let z = if accepts(assumptions.get("x"), x) && accepts(assumptions.get("y"), y) {
-                    evaluate(x, y)
-                        .ok()
-                        .filter(|z| z.is_finite() && z.abs() <= 1e12)
-                } else {
-                    None
-                };
-                valid_cells[i * steps + j] &= z.is_some();
+            let mut midpoints = [0.; 5];
+            let mut valid = true;
+            for (probe, [u, v]) in MIDPOINTS.into_iter().chain(CENTROIDS).enumerate() {
+                let z = evaluate(i as f64 + v, j as f64 + u);
                 if steps == STEPS && count == n * n {
                     let weights = [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v];
                     let expected = corners
@@ -493,75 +496,43 @@ fn sample_resolution(
                         );
                     }
                 }
-                if z.is_none() {
+                let Some(z) = z else {
+                    valid = false;
                     break;
+                };
+                if let Some(height) = midpoints.get_mut(probe) {
+                    *height = z;
                 }
             }
-        }
-    }
-    let masked_cells = valid_cells.iter().filter(|valid| !**valid).count();
-    let flat = span == 0.;
-    let vertex = |i: usize, j: usize| {
-        values[i * n + j].map(|z| {
-            let t = if flat { 0.5 } else { ((z - min) / span) as f32 };
-            Vertex {
-                position: [
-                    -2. + 4. * j as f32 / steps as f32,
-                    if flat { 0. } else { (t - 0.5) * 2.5 },
-                    -2. + 4. * i as f32 / steps as f32,
-                ],
-                color: [
-                    0.10 + 0.55 * t,
-                    0.38 + 0.34 * (1. - (t * 2. - 1.).abs()),
-                    0.57 + 0.21 * (1. - t),
-                ],
-            }
-        })
-    };
-    let mut triangles = vec![];
-    let mut lines = vec![];
-    for i in 0..steps {
-        for j in 0..steps {
-            if !valid_cells[i * steps + j] {
+            if !valid {
+                masked_cells += 1;
                 continue;
             }
-            let points = [
-                vertex(i, j),
-                vertex(i, j + 1),
-                vertex(i + 1, j),
-                vertex(i + 1, j + 1),
-            ];
-            for indices in [[0, 2, 1], [1, 2, 3]] {
-                if let [Some(a), Some(b), Some(c)] = indices.map(|k| points[k])
-                    && (a.position[1] - b.position[1]).abs() < 1.5
-                    && (a.position[1] - c.position[1]).abs() < 1.5
-                    && (b.position[1] - c.position[1]).abs() < 1.5
-                {
-                    triangles.extend([a, b, c]);
+            let at = |row: f64, col: f64, z: f64| vertex(i as f64 + row, j as f64 + col, z);
+            let offsets = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)];
+            let points =
+                std::array::from_fn(|k| corners[k].map(|z| at(offsets[k].0, offsets[k].1, z)));
+            if let [Some(a), Some(b), Some(c), Some(d)] = points
+                && tessellation::needs_refinement([a, b, c, d])
+            {
+                let mids = std::array::from_fn(|k| {
+                    let [col, row] = MIDPOINTS[k];
+                    at(row, col, midpoints[k])
+                });
+                if !geometry.steep([a, b, c, d], mids, i, j, |row, col| {
+                    evaluate(i as f64 + row, j as f64 + col).map(|z| at(row, col, z))
+                }) {
+                    masked_cells += 1;
                 }
-            }
-            if i % 4 == 0
-                && let (Some(a), Some(b)) = (points[0], points[1])
-                && (a.position[1] - b.position[1]).abs() < 1.5
-            {
-                lines.extend([a, b].map(|mut v| {
-                    v.position[1] += 0.004;
-                    v.color = [0.14, 0.28, 0.32];
-                    v
-                }));
-            }
-            if j % 4 == 0
-                && let (Some(a), Some(b)) = (points[0], points[2])
-                && (a.position[1] - b.position[1]).abs() < 1.5
-            {
-                lines.extend([a, b].map(|mut v| {
-                    v.position[1] += 0.004;
-                    v.color = [0.14, 0.28, 0.32];
-                    v
-                }));
+            } else {
+                geometry.regular(points, i, j);
             }
         }
     }
+    let tessellation::Geometry {
+        triangles,
+        wires: mut lines,
+    } = geometry;
     if triangles.is_empty() {
         return Err("domain_error");
     }
@@ -1887,6 +1858,98 @@ mod off_center_domain_tests {
         assert_eq!(mesh.samples, 129 * 129);
         assert!(mesh.heights[0] < -0.99 && mesh.heights[1] > 20.99);
     }
+    #[test]
+    fn steep_crossed_waves_cover_the_domain_without_bridging_jumps() {
+        let mut graph = Graph::default();
+        let wave = symbio_core::parser::parse(
+            &mut graph,
+            "cos(201.06192982974676*x)*cos(201.06192982974676*y)",
+        )
+        .unwrap();
+        let mesh = sample(
+            &graph,
+            wave,
+            &BTreeMap::new(),
+            [0., 2.],
+            [0., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mesh.samples, 129 * 129);
+        assert_eq!(mesh.masked_cells, 0);
+        let mut area = 0.;
+        for triangle in mesh.triangles.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|v| v.position);
+            area += ((b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])) as f64 * 0.5;
+            for v in triangle {
+                let [x, z, y] = v.position;
+                let wave =
+                    |coord: f32| (32. * std::f64::consts::PI * (f64::from(coord) + 2.)).cos();
+                assert!((f64::from(z) - 1.25 * wave(x) * wave(y)).abs() < 1e-5);
+            }
+        }
+        assert_eq!(area, 16.);
+        assert!(mesh.surface_lines > 0);
+        let jump = symbio_core::parser::parse(&mut graph, "(x-0.123)/abs(x-0.123)").unwrap();
+        let mesh = sample(
+            &graph,
+            jump,
+            &BTreeMap::new(),
+            [0., 2.],
+            [0., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let cut = -2. + 2. * 0.123;
+        let on_one_side = |vertices: &[Vertex]| {
+            vertices.iter().all(|v| v.position[0] < cut)
+                || vertices.iter().all(|v| v.position[0] > cut)
+        };
+        assert!(
+            mesh.triangles
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|face| on_one_side(face))
+        );
+        assert!(
+            mesh.lines[..mesh.surface_lines]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|line| on_one_side(line))
+        );
+    }
+
+    #[test]
+    fn local_quarter_probes_respect_narrow_domain_holes() {
+        let mut graph = Graph::default();
+        // On the final grid, x = 1/256 is a quarter of the way across the first cell.
+        let root = symbio_core::parser::parse(
+            &mut graph,
+            "cos(201.06192982974676*x)+0.00001*sqrt((x-1/256)^2-1/10000000000)",
+        )
+        .unwrap();
+        let mesh = sample(
+            &graph,
+            root,
+            &BTreeMap::new(),
+            [0., 2.],
+            [0., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mesh.omitted, 0);
+        assert_eq!(mesh.masked_cells, 128);
+        let cut = -2. + 2. / 256.;
+        assert!(
+            mesh.triangles
+                .iter()
+                .chain(&mesh.lines[..mesh.surface_lines])
+                .all(|v| v.position[0] > cut)
+        );
+    }
+
     #[test]
     fn comparisons_report_masked_cells_and_respect_parameter_domains() {
         let mut graph = Graph::default();

@@ -248,7 +248,7 @@ In **Graphs → 3D**, choose the primary cell, then use the layers icon to add u
 
 All surfaces use the same x/y ranges and one shared z scale, including constant planes at different heights. Each layer reports its own errors, valid/omitted samples and height extent; a failed layer does not hide valid ones. The footer shows valid/selected surface counts. Legend tooltips show per-layer extents and sampling information. Surfaces are opaque, so rotate the view or remove a layer to inspect occluded geometry.
 
-Each surface starts with a **65×65 float64 grid** and can refine once to 129×129 based on sampled curvature or a mismatch at a cell probe. Meshes, shared coordinate transforms and GPU buffers remain in Rust/wgpu. Only selections, camera/ranges and small layer/axis metadata cross the WebView bridge. Comparison selection is temporary and resets on document switches or Save As; it does not edit expressions or research history.
+Each surface starts with a **65×65 float64 grid** and can refine once to 129×129 based on sampled curvature or a mismatch at a cell probe. Steep cells can split locally around their sampled centers and edge midpoints. Meshes, shared coordinate transforms and GPU buffers remain in Rust/wgpu. Only selections, camera/ranges and small layer/axis metadata cross the WebView bridge. Comparison selection is temporary and resets on document switches or Save As; it does not edit expressions or research history.
 
 ### Optional factorization
 
@@ -292,11 +292,9 @@ MathJSON matrix-by-matrix products now export with explicit `MatrixMultiply(A, B
 
 MathJSON `Inverse(matrix)` now connects to the exact Rust matrix evaluator. Nonsquare inputs are rejected; singular inverses remain domain errors, and inverse notation may normalize to a matrix power of −1 during LaTeX exchange.
 
-3D surfaces now use a bounded curvature heuristic: a fully valid 65×65 grid is resampled at 129×129 when normalized second differences exceed 0.02. This is one global refinement level, performed entirely in Rust; it is not a local adaptive mesh or an error certificate. Coarse-grid aliasing can still miss narrow features. Domain holes retain the existing masking behavior.
+A fully valid 65×65 surface grid refines once to 129×129 if a normalized second difference exceeds 0.02 or a cell probe differs from bilinear interpolation by more than 2% of the sampled height span, allowing for roundoff. Each cell is checked at its center, four edge midpoints and both triangle centroids. An undefined, nonfinite or out-of-range probe leaves the cell open.
 
-Surface refinement probes the center, four edge midpoints and the two triangle centroids of each cell against bilinear corner interpolation. A relative discrepancy above 2% of the sampled height span triggers the same bounded refinement, with a floating-point rounding guard. This catches some crossed oscillations whose values agree at both the corners and center.
-
-The final mesh reuses the probe validity mask when emitting triangles and surface wire lines. A cell with an undefined, nonfinite or out-of-range probe is left open. Probe evaluations include x/y assumptions and the same parameter bindings as lattice samples. Work is bounded to seven probes per cell per level, at most 28,672 on the base grid and 114,688 on the refined grid. The graph legend shows masked cells separately from omitted lattice points, and comparison tooltips report each layer's masked-cell count. Narrow holes and oscillations between all probe locations can still be missed. Local adaptive refinement and certified continuity remain planned.
+On the final grid, a triangle edge spanning at least 60% of the sampled height range triggers local refinement in a cell with four valid corners. Rust checks each steep boundary edge at its quarter points. A monotone rise spread across those intervals can be drawn through its sampled midpoint. The mesh and wireframe share these vertices. For example, the crossed wave $\cos(64\pi x)\cos(64\pi y)$ over `[0,2] × [0,2]` retains its peaks and troughs across the plot. An unresolved steep cell is left open and counted in the legend. Each cell uses up to seven initial probes and up to eight additional probes for steep edges. Very narrow holes and oscillations between samples can still be missed.
 
 Core source fingerprint v2 also covers the embedded Python CAS worker, so changes to its computation/protocol code are detected even when Rust sources are unchanged. Installed Python and SymPy contents are not fingerprinted.
 
