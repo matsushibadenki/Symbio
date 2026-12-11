@@ -1,4 +1,5 @@
 export default {
+  "surface_masked_cells": "已排除 {count} 个网格区域",
   "trace_play": "播放绘制过程",
   "trace_pause": "暂停绘制",
   "trace_seek": "绘制位置",

@@ -54,6 +54,7 @@ pub struct ViewState {
     pub sampling: bool,
     pub samples: usize,
     pub omitted: usize,
+    pub masked_cells: usize,
     pub heights: Option<[f64; 2]>,
     pub status: String,
 }
@@ -76,6 +77,7 @@ impl Default for ViewState {
             sampling: false,
             samples: 0,
             omitted: 0,
+            masked_cells: 0,
             heights: None,
             status: "surface_empty".into(),
         }
@@ -90,6 +92,7 @@ pub struct LayerState {
     pub status: String,
     pub samples: usize,
     pub omitted: usize,
+    pub masked_cells: usize,
     pub heights: Option<[f64; 2]>,
 }
 #[derive(Default)]
@@ -328,6 +331,7 @@ struct Mesh {
     lines: Vec<Vertex>,
     samples: usize,
     omitted: usize,
+    masked_cells: usize,
     heights: [f64; 2],
 }
 fn surface_root(graph: &Graph, root: Id) -> Result<Id, &'static str> {
@@ -434,44 +438,68 @@ fn sample_resolution(
             );
         }
     }
-    // Probe cell centers as well: a coarse lattice can alias a curved surface
-    // into a plane. At most 4096 additional evaluations, with one refinement.
-    if steps == STEPS && count == n * n {
-        let mismatch = (0..steps).any(|i| {
-            (0..steps).any(|j| {
-                let x = x_range[0] + (x_range[1] - x_range[0]) * (j as f64 + 0.5) / steps as f64;
-                let y = y_range[0] + (y_range[1] - y_range[0]) * (i as f64 + 0.5) / steps as f64;
-                let expected = [
-                    values[i * n + j],
-                    values[i * n + j + 1],
-                    values[(i + 1) * n + j],
-                    values[(i + 1) * n + j + 1],
-                ]
-                .into_iter()
-                .map(|v| v.unwrap() * 0.25)
-                .sum::<f64>();
-                match evaluate(x, y) {
-                    Ok(z) if z.is_finite() && z.abs() <= 1e12 => {
+    // Probe the diagonal midpoint, four edge midpoints and both triangle
+    // centroids. Keep the validity mask for mesh emission so final-grid probes
+    // are evaluated once. Work is bounded to seven probes per cell per level.
+    let mut valid_cells = vec![true; steps * steps];
+    for i in 0..steps {
+        for j in 0..steps {
+            let corners = [
+                values[i * n + j],
+                values[i * n + j + 1],
+                values[(i + 1) * n + j],
+                values[(i + 1) * n + j + 1],
+            ];
+            for [u, v] in [
+                [0.5, 0.5],
+                [0.5, 0.],
+                [0.5, 1.],
+                [0., 0.5],
+                [1., 0.5],
+                [1. / 3., 1. / 3.],
+                [2. / 3., 2. / 3.],
+            ] {
+                let x = x_range[0] + (x_range[1] - x_range[0]) * (j as f64 + u) / steps as f64;
+                let y = y_range[0] + (y_range[1] - y_range[0]) * (i as f64 + v) / steps as f64;
+                let z = if accepts(assumptions.get("x"), x) && accepts(assumptions.get("y"), y) {
+                    evaluate(x, y)
+                        .ok()
+                        .filter(|z| z.is_finite() && z.abs() <= 1e12)
+                } else {
+                    None
+                };
+                valid_cells[i * steps + j] &= z.is_some();
+                if steps == STEPS && count == n * n {
+                    let weights = [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v];
+                    let expected = corners
+                        .into_iter()
+                        .zip(weights)
+                        .map(|(z, w)| z.unwrap() * w)
+                        .sum::<f64>();
+                    let mismatch = z.is_none_or(|z| {
                         let error = (z - expected).abs();
                         let rounding = 128. * f64::EPSILON * z.abs().max(expected.abs()).max(span);
                         error > rounding && error > 0.02 * span
+                    });
+                    if mismatch {
+                        return sample_resolution(
+                            graph,
+                            root,
+                            steps * 2,
+                            assumptions,
+                            x_range,
+                            y_range,
+                            parameters,
+                        );
                     }
-                    _ => true,
                 }
-            })
-        });
-        if mismatch {
-            return sample_resolution(
-                graph,
-                root,
-                steps * 2,
-                assumptions,
-                x_range,
-                y_range,
-                parameters,
-            );
+                if z.is_none() {
+                    break;
+                }
+            }
         }
     }
+    let masked_cells = valid_cells.iter().filter(|valid| !**valid).count();
     let flat = span == 0.;
     let vertex = |i: usize, j: usize| {
         values[i * n + j].map(|z| {
@@ -494,14 +522,7 @@ fn sample_resolution(
     let mut lines = vec![];
     for i in 0..steps {
         for j in 0..steps {
-            // A valid corner lattice does not establish an interior domain.
-            // Keep detected holes open even at the final refinement level.
-            let x = x_range[0] + (x_range[1] - x_range[0]) * (j as f64 + 0.5) / steps as f64;
-            let y = y_range[0] + (y_range[1] - y_range[0]) * (i as f64 + 0.5) / steps as f64;
-            if !accepts(assumptions.get("x"), x)
-                || !accepts(assumptions.get("y"), y)
-                || !matches!(evaluate(x, y), Ok(z) if z.is_finite() && z.abs() <= 1e12)
-            {
+            if !valid_cells[i * steps + j] {
                 continue;
             }
             let points = [
@@ -562,6 +583,7 @@ fn sample_resolution(
         lines,
         samples: count,
         omitted: n * n - count,
+        masked_cells,
         heights: [min, max],
     })
 }
@@ -597,12 +619,14 @@ fn sample_group(
             status: "ready".into(),
             samples: 0,
             omitted: 0,
+            masked_cells: 0,
             heights: None,
         };
         match result {
             Ok(mesh) => {
                 layer.samples = mesh.samples;
                 layer.omitted = mesh.omitted;
+                layer.masked_cells = mesh.masked_cells;
                 layer.heights = Some(mesh.heights);
                 meshes.push((index, mesh));
             }
@@ -632,6 +656,7 @@ fn sample_group(
         lines: vec![],
         samples: 0,
         omitted: 0,
+        masked_cells: 0,
         heights,
     };
     let floor = meshes[0].1.lines[meshes[0].1.surface_lines..].to_vec();
@@ -670,6 +695,7 @@ fn sample_group(
         );
         combined.samples += mesh.samples;
         combined.omitted += mesh.omitted;
+        combined.masked_cells += mesh.masked_cells;
     }
     combined.surface_lines = combined.lines.len();
     combined.lines.extend(floor);
@@ -794,6 +820,7 @@ fn schedule_sampling(app: &tauri::AppHandle, preview: bool) {
             s.layers.clear();
             s.samples = 0;
             s.omitted = 0;
+            s.masked_cells = 0;
             s.heights = None;
         }
         s.generation = session.generation();
@@ -849,6 +876,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                         surface_lines: 0,
                         samples,
                         omitted: values.len() - samples,
+                        masked_cells: 0,
                         heights: curve.heights,
                     })
                 }
@@ -880,6 +908,7 @@ fn sample_pending(app: &tauri::AppHandle) {
             Some(mesh) => {
                 s.samples = mesh.samples;
                 s.omitted = mesh.omitted;
+                s.masked_cells = mesh.masked_cells;
                 s.heights = Some(mesh.heights);
                 s.status = if gpu.is_some() {
                     "ready"
@@ -894,6 +923,7 @@ fn sample_pending(app: &tauri::AppHandle) {
             None => {
                 s.samples = 0;
                 s.omitted = 0;
+                s.masked_cells = 0;
                 s.heights = None;
                 s.status = s
                     .layers
@@ -1773,6 +1803,131 @@ mod parameter_tests {
                 branch,
             );
             assert_eq!(view.parameters["a"], 1.);
+        }
+    }
+}
+
+#[cfg(test)]
+mod off_center_domain_tests {
+    use super::*;
+
+    #[test]
+    fn edge_and_triangle_interior_holes_are_left_open() {
+        for (x, y, source) in [
+            (
+                0.5 / 128.,
+                8. / 128.,
+                "sqrt((x-1/256)^2+(y-1/16)^2-1/4000000)",
+            ),
+            (
+                1. / 384.,
+                1. / 384.,
+                "sqrt((x-1/384)^2+(y-1/384)^2-1/4000000)",
+            ),
+            (0.5 / 128., 8. / 128., "1/((x-1/256)^2+(y-1/16)^2)"),
+        ] {
+            let mut graph = Graph::default();
+            let root = symbio_core::parser::parse(&mut graph, source).unwrap();
+            let mesh = sample_resolution(
+                &graph,
+                root,
+                128,
+                &BTreeMap::new(),
+                [0., 1.],
+                [0., 1.],
+                &BTreeMap::new(),
+            )
+            .unwrap();
+            assert_eq!(mesh.omitted, 0);
+            assert!(mesh.masked_cells > 0);
+            let target = [-2. + 4. * x as f32, -2. + 4. * y as f32];
+            for triangle in mesh.triangles.as_chunks::<3>().0 {
+                let crosses = (0..3)
+                    .map(|i| {
+                        let a = triangle[i].position;
+                        let b = triangle[(i + 1) % 3].position;
+                        (b[0] - a[0]) * (target[1] - a[2]) - (b[2] - a[2]) * (target[0] - a[0])
+                    })
+                    .collect::<Vec<_>>();
+                assert!(
+                    !(crosses.iter().all(|v| *v >= 0.) || crosses.iter().all(|v| *v <= 0.)),
+                    "triangle bridges a detected hole in {source}"
+                );
+            }
+            for line in mesh.lines[..mesh.surface_lines].as_chunks::<2>().0 {
+                let a = line[0].position;
+                let b = line[1].position;
+                assert!(
+                    !(a[2] == target[1]
+                        && b[2] == target[1]
+                        && a[0].min(b[0]) < target[0]
+                        && target[0] < a[0].max(b[0]))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crossed_waves_that_agree_at_corners_and_centers_refine() {
+        let mut graph = Graph::default();
+        let root = symbio_core::parser::parse(
+            &mut graph,
+            "cos(201.06192982974676*x)*cos(201.06192982974676*y)+10*y",
+        )
+        .unwrap();
+        let mesh = sample(
+            &graph,
+            root,
+            &BTreeMap::new(),
+            [0., 2.],
+            [0., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mesh.samples, 129 * 129);
+        assert!(mesh.heights[0] < -0.99 && mesh.heights[1] > 20.99);
+    }
+    #[test]
+    fn comparisons_report_masked_cells_and_respect_parameter_domains() {
+        let mut graph = Graph::default();
+        let hole =
+            symbio_core::parser::parse(&mut graph, "sqrt((x-a)^2+(y-1/16)^2-1/4000000)+sin(40*x)")
+                .unwrap();
+        let plane = symbio_core::parser::parse(&mut graph, "x+y").unwrap();
+        let inputs = [
+            (1, "hole".into(), Some(hole)),
+            (2, "plane".into(), Some(plane)),
+        ];
+        let assumptions = BTreeMap::from([(
+            "a".into(),
+            Assumption {
+                domain: Domain::Positive,
+                ..Default::default()
+            },
+        )]);
+        for value in [1. / 256., -1.] {
+            let parameters = BTreeMap::from([("a".into(), value)]);
+            let (mesh, layers) = sample_group(
+                &graph,
+                &inputs,
+                &assumptions,
+                [0., 1.],
+                [0., 1.],
+                &parameters,
+            );
+            let mesh = mesh.unwrap();
+            assert_eq!(layers[1].masked_cells, 0);
+            assert_eq!(mesh.masked_cells, layers[0].masked_cells);
+            if value > 0. {
+                assert!(layers[0].masked_cells > 0);
+                assert_eq!(layers[0].omitted, 0);
+                assert_eq!(layers[0].status, "ready");
+            } else {
+                assert_eq!(layers[0].status, "domain_error");
+                assert_eq!(mesh.masked_cells, 0);
+            }
+            let json = serde_json::to_value(&layers).unwrap();
+            assert_eq!(json[0]["masked_cells"], mesh.masked_cells);
         }
     }
 }

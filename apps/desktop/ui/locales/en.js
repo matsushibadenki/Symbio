@@ -1,4 +1,5 @@
 export default {
+  "surface_masked_cells": "{count} cells masked",
   "trace_play": "Play graph trace",
   "trace_pause": "Pause graph trace",
   "trace_seek": "Trace position",

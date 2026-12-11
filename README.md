@@ -248,7 +248,7 @@ In **Graphs → 3D**, choose the primary cell, then use the layers icon to add u
 
 All surfaces use the same x/y ranges and one shared z scale, including constant planes at different heights. Each layer reports its own errors, valid/omitted samples and height extent; a failed layer does not hide valid ones. The footer shows valid/selected surface counts. Legend tooltips show per-layer extents and sampling information. Surfaces are opaque, so rotate the view or remove a layer to inspect occluded geometry.
 
-Each surface starts with a **65×65 float64 grid** and can refine once to 129×129 based on sampled curvature or a midpoint mismatch. Meshes, shared coordinate transforms and GPU buffers remain in Rust/wgpu. Only selections, camera/ranges and small layer/axis metadata cross the WebView bridge. Comparison selection is temporary and resets on document switches or Save As; it does not edit expressions or research history.
+Each surface starts with a **65×65 float64 grid** and can refine once to 129×129 based on sampled curvature or a mismatch at a cell probe. Meshes, shared coordinate transforms and GPU buffers remain in Rust/wgpu. Only selections, camera/ranges and small layer/axis metadata cross the WebView bridge. Comparison selection is temporary and resets on document switches or Save As; it does not edit expressions or research history.
 
 ### Optional factorization
 
@@ -294,9 +294,9 @@ MathJSON `Inverse(matrix)` now connects to the exact Rust matrix evaluator. Nons
 
 3D surfaces now use a bounded curvature heuristic: a fully valid 65×65 grid is resampled at 129×129 when normalized second differences exceed 0.02. This is one global refinement level, performed entirely in Rust; it is not a local adaptive mesh or an error certificate. Coarse-grid aliasing can still miss narrow features. Domain holes retain the existing masking behavior.
 
-Surface refinement also probes cell centers against bilinear corner interpolation (up to 4096 extra evaluations). This helps detect oscillations aligned with the base lattice and undefined interior points. A relative interpolation discrepancy above 2% of the sampled height span triggers the same bounded refinement, with a floating-point rounding guard. It is still a heuristic, not a guarantee against aliasing or singularities.
+Surface refinement probes the center, four edge midpoints and the two triangle centroids of each cell against bilinear corner interpolation. A relative discrepancy above 2% of the sampled height span triggers the same bounded refinement, with a floating-point rounding guard. This catches some crossed oscillations whose values agree at both the corners and center.
 
-The final surface mesh also checks each cell center before emitting triangles or wire lines. Detected undefined/nonfinite/out-of-range interiors remain holes even when all corners are valid. This adds at most 16384 center evaluations per final surface; grid sample/omission counters still describe lattice points, not interior probes. Holes away from the probes can still be missed.
+The final mesh reuses the probe validity mask when emitting triangles and surface wire lines. A cell with an undefined, nonfinite or out-of-range probe is left open. Probe evaluations include x/y assumptions and the same parameter bindings as lattice samples. Work is bounded to seven probes per cell per level, at most 28,672 on the base grid and 114,688 on the refined grid. The graph legend shows masked cells separately from omitted lattice points, and comparison tooltips report each layer's masked-cell count. Narrow holes and oscillations between all probe locations can still be missed. Local adaptive refinement and certified continuity remain planned.
 
 Core source fingerprint v2 also covers the embedded Python CAS worker, so changes to its computation/protocol code are detected even when Rust sources are unchanged. Installed Python and SymPy contents are not fingerprinted.
 

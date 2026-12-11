@@ -1,4 +1,5 @@
 export default {
+  "surface_masked_cells": "{count} 区画を除外",
   "trace_play": "描画を再生",
   "trace_pause": "描画を一時停止",
   "trace_seek": "描画位置",
