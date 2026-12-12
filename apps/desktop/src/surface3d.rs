@@ -59,6 +59,7 @@ pub struct ViewState {
     pub omitted: usize,
     pub masked_cells: usize,
     pub clipped_faces: usize,
+    pub recovered_cells: usize,
     pub heights: Option<[f64; 2]>,
     pub status: String,
 }
@@ -83,6 +84,7 @@ impl Default for ViewState {
             omitted: 0,
             masked_cells: 0,
             clipped_faces: 0,
+            recovered_cells: 0,
             heights: None,
             status: "surface_empty".into(),
         }
@@ -99,6 +101,7 @@ pub struct LayerState {
     pub omitted: usize,
     pub masked_cells: usize,
     pub clipped_faces: usize,
+    pub recovered_cells: usize,
     pub heights: Option<[f64; 2]>,
 }
 #[derive(Default)]
@@ -339,6 +342,7 @@ struct Mesh {
     omitted: usize,
     masked_cells: usize,
     clipped_faces: usize,
+    recovered_cells: usize,
     heights: [f64; 2],
 }
 fn surface_root(graph: &Graph, root: Id) -> Result<Id, &'static str> {
@@ -391,6 +395,7 @@ fn sample_resolution(
     let mut bindings = parameters.clone();
     bindings.insert("x".into(), 0.);
     bindings.insert("y".into(), 0.);
+    let factors = sampler.divisor_factors().to_vec();
     let words = sampler.divisor_sign_words();
     let mut sample_point = |row: f64, col: f64, signs: Option<&mut [u64]>| {
         let x = x_range[0] + (x_range[1] - x_range[0]) * col / steps as f64;
@@ -494,9 +499,16 @@ fn sample_resolution(
     const CENTROIDS: [[f64; 2]; 2] = [[1. / 3., 1. / 3.], [2. / 3., 2. / 3.]];
     let mut geometry = tessellation::Geometry::default();
     let mut masked_cells = 0;
+    let mut candidates = Vec::new();
     for i in 0..steps {
         for j in 0..steps {
             let edges = shared_edges.cell(i, j);
+            let corners = [
+                values[i * n + j],
+                values[i * n + j + 1],
+                values[(i + 1) * n + j],
+                values[(i + 1) * n + j + 1],
+            ];
             if pole_cells[i * steps + j] || edges.iter().any(|e| e.probes.contains(&None)) {
                 if steps == STEPS && count == n * n {
                     return sample_resolution(
@@ -510,14 +522,11 @@ fn sample_resolution(
                     );
                 }
                 masked_cells += 1;
+                if corners.iter().any(Option::is_some) {
+                    candidates.push((i, j));
+                }
                 continue;
             }
-            let corners = [
-                values[i * n + j],
-                values[i * n + j + 1],
-                values[(i + 1) * n + j],
-                values[(i + 1) * n + j + 1],
-            ];
             let mut probes = [0.; 7];
             let mut valid = true;
             for (probe, [u, v]) in MIDPOINTS.into_iter().chain(CENTROIDS).enumerate() {
@@ -559,6 +568,9 @@ fn sample_resolution(
                 probes[probe] = z;
             }
             if !valid {
+                if corners.iter().any(Option::is_some) {
+                    candidates.push((i, j));
+                }
                 masked_cells += 1;
                 continue;
             }
@@ -570,10 +582,15 @@ fn sample_resolution(
                 std::array::from_fn(|k| corners[k].map(|z| at(offsets[k].0, offsets[k].1, z)));
             let ridge = edges.iter().any(|edge| edge.ridge);
             let [Some(nw), Some(ne), Some(sw), Some(se)] = points else {
-                if ridge {
-                    masked_cells += 1;
-                } else {
+                let start = geometry.triangles.len();
+                let wires = geometry.wires.len();
+                if !ridge {
                     geometry.regular(points, i, j);
+                }
+                if start == geometry.triangles.len() && corners.iter().any(Option::is_some) {
+                    geometry.wires.truncate(wires);
+                    masked_cells += 1;
+                    candidates.push((i, j));
                 }
                 continue;
             };
@@ -601,6 +618,7 @@ fn sample_resolution(
                     patch.include_heights(&mut heights);
                     ridge_patches.push(patch);
                 } else {
+                    candidates.push((i, j));
                     masked_cells += 1;
                 }
             } else if tessellation::needs_refinement([nw, ne, sw, se]) {
@@ -623,6 +641,7 @@ fn sample_resolution(
                     continue;
                 }
                 if !patch.valid_faces(|row, col| evaluate(row, col).is_some()) {
+                    candidates.push((i, j));
                     masked_cells += 1;
                     continue;
                 }
@@ -634,6 +653,50 @@ fn sample_resolution(
             }
         }
     }
+    let recovery_scale = if span > 0. {
+        lattice_range
+    } else {
+        [min - 1., min + 1.]
+    };
+    let mut recovered = pole_mask::recovery::PatchMesh::default();
+    let mut recovered_cells = 0;
+    if !candidates.is_empty()
+        && let Some(domain) = pole_mask::recovery::DomainGuard::new(
+            graph,
+            root,
+            &factors,
+            parameters,
+            [x_range, y_range],
+            assumptions,
+        )
+    {
+        let subdivisions = pole_mask::recovery::subdivisions(candidates.len());
+        for (i, j) in candidates {
+            let corners = [
+                values[i * n + j],
+                values[i * n + j + 1],
+                values[(i + 1) * n + j],
+                values[(i + 1) * n + j + 1],
+            ];
+            let cell = pole_mask::recovery::Cell {
+                row: i,
+                col: j,
+                corners,
+                edges: shared_edges.cell(i, j),
+            };
+            if cell.emit(
+                subdivisions,
+                &domain,
+                &mut recovered,
+                &mut heights,
+                &mut evaluate,
+                |r, c, z| vertex(r, c, z, recovery_scale),
+            ) {
+                recovered_cells += 1;
+            }
+        }
+    }
+    masked_cells -= recovered_cells;
     // Keep jump checks in the lattice scale. A newly discovered peak must
     // not cause an unrelated discontinuity to pass the steep-edge guard.
     if heights != lattice_range {
@@ -657,14 +720,9 @@ fn sample_resolution(
     for patch in interior_patches {
         patch.emit(&mut geometry, |row, col, z| vertex(row, col, z, heights));
     }
-    let clipped_faces = pole_mask::clip(
-        &mut geometry,
-        graph,
-        sampler.divisor_factors(),
-        parameters,
-        x_range,
-        y_range,
-    );
+    let clipped_faces =
+        pole_mask::clip(&mut geometry, graph, &factors, parameters, x_range, y_range);
+    recovered.append(&mut geometry, |[r, c, z]| vertex(r, c, z, heights));
     let tessellation::Geometry {
         triangles,
         wires: mut lines,
@@ -692,6 +750,7 @@ fn sample_resolution(
         omitted: n * n - count,
         masked_cells,
         clipped_faces,
+        recovered_cells,
         heights,
     })
 }
@@ -730,6 +789,7 @@ fn sample_group(
             omitted: 0,
             masked_cells: 0,
             clipped_faces: 0,
+            recovered_cells: 0,
             heights: None,
         };
         match result {
@@ -738,6 +798,7 @@ fn sample_group(
                 layer.omitted = mesh.omitted;
                 layer.masked_cells = mesh.masked_cells;
                 layer.clipped_faces = mesh.clipped_faces;
+                layer.recovered_cells = mesh.recovered_cells;
                 layer.heights = Some(mesh.heights);
                 meshes.push((index, mesh));
             }
@@ -769,6 +830,7 @@ fn sample_group(
         omitted: 0,
         masked_cells: 0,
         clipped_faces: 0,
+        recovered_cells: 0,
         heights,
     };
     let floor = meshes[0].1.lines[meshes[0].1.surface_lines..].to_vec();
@@ -809,6 +871,7 @@ fn sample_group(
         combined.omitted += mesh.omitted;
         combined.masked_cells += mesh.masked_cells;
         combined.clipped_faces += mesh.clipped_faces;
+        combined.recovered_cells += mesh.recovered_cells;
     }
     combined.surface_lines = combined.lines.len();
     combined.lines.extend(floor);
@@ -935,6 +998,7 @@ fn schedule_sampling(app: &tauri::AppHandle, preview: bool) {
             s.omitted = 0;
             s.masked_cells = 0;
             s.clipped_faces = 0;
+            s.recovered_cells = 0;
             s.heights = None;
         }
         s.generation = session.generation();
@@ -992,6 +1056,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                         omitted: values.len() - samples,
                         masked_cells: 0,
                         clipped_faces: 0,
+                        recovered_cells: 0,
                         heights: curve.heights,
                     })
                 }
@@ -1025,6 +1090,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                 s.omitted = mesh.omitted;
                 s.masked_cells = mesh.masked_cells;
                 s.clipped_faces = mesh.clipped_faces;
+                s.recovered_cells = mesh.recovered_cells;
                 s.heights = Some(mesh.heights);
                 s.status = if gpu.is_some() {
                     "ready"
@@ -1048,6 +1114,7 @@ fn sample_pending(app: &tauri::AppHandle) {
                 s.omitted = 0;
                 s.masked_cells = 0;
                 s.clipped_faces = 0;
+                s.recovered_cells = 0;
                 s.heights = None;
                 s.status = s
                     .layers
@@ -1880,7 +1947,7 @@ mod parameter_tests {
         )
         .unwrap();
         assert_eq!(mesh.samples, 32 * 65);
-        assert_eq!(mesh.heights, [-3., -1.0625]);
+        assert_eq!(mesh.heights, [-3., -1.00390625]);
     }
 
     #[test]
@@ -1964,7 +2031,7 @@ mod off_center_domain_tests {
             )
             .unwrap();
             assert_eq!(mesh.omitted, 0);
-            assert!(mesh.masked_cells > 0);
+            assert!(mesh.recovered_cells > 0);
             let target = [-2. + 4. * x as f32, -2. + 4. * y as f32];
             for triangle in mesh.triangles.as_chunks::<3>().0 {
                 let crosses = (0..3)
@@ -2094,14 +2161,27 @@ mod off_center_domain_tests {
         )
         .unwrap();
         assert_eq!(mesh.omitted, 0);
-        assert_eq!(mesh.masked_cells, 128);
+        assert_eq!((mesh.masked_cells, mesh.recovered_cells), (0, 128));
         let cut = -2. + 2. / 256.;
+        let avoids_cut = |primitive: &[Vertex]| {
+            primitive.iter().all(|v| v.position[0] < cut - 0.00002)
+                || primitive.iter().all(|v| v.position[0] > cut + 0.00002)
+        };
         assert!(
             mesh.triangles
+                .as_chunks::<3>()
+                .0
                 .iter()
-                .chain(&mesh.lines[..mesh.surface_lines])
-                .all(|v| v.position[0] > cut)
+                .all(|v| avoids_cut(v))
         );
+        assert!(
+            mesh.lines[..mesh.surface_lines]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|v| avoids_cut(v))
+        );
+        assert!(mesh.triangles.iter().any(|v| v.position[0] < cut));
     }
 
     #[test]
@@ -2136,7 +2216,8 @@ mod off_center_domain_tests {
             assert_eq!(layers[1].masked_cells, 0);
             assert_eq!(mesh.masked_cells, layers[0].masked_cells);
             if value > 0. {
-                assert!(layers[0].masked_cells > 0);
+                assert!(layers[0].recovered_cells > 0);
+                assert_eq!(mesh.recovered_cells, layers[0].recovered_cells);
                 assert_eq!(layers[0].omitted, 0);
                 assert_eq!(layers[0].status, "ready");
             } else {
@@ -2145,6 +2226,7 @@ mod off_center_domain_tests {
             }
             let json = serde_json::to_value(&layers).unwrap();
             assert_eq!(json[0]["masked_cells"], mesh.masked_cells);
+            assert_eq!(json[0]["recovered_cells"], mesh.recovered_cells);
         }
     }
 }
@@ -2195,6 +2277,45 @@ mod interior_curvature_tests {
     }
 
     #[test]
+    fn lattice_pole_recovers_finite_heights_beyond_the_old_scale() {
+        let mut graph = Graph::default();
+        let root = symbio_core::parser::parse(&mut graph, "1/x").unwrap();
+        let mesh = sample(
+            &graph,
+            root,
+            &BTreeMap::new(),
+            [-2., 2.],
+            [-2., 2.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mesh.recovered_cells, 128);
+        assert!(mesh.heights[0] < -16. && mesh.heights[1] > 16.);
+        for x in [-0.046875, 0.046875] {
+            assert!((height_at(&mesh, [x, 0.]).unwrap() - 1. / x).abs() < 0.0001);
+        }
+        assert!(height_at(&mesh, [0., 0.]).is_none());
+    }
+
+    #[test]
+    fn unbounded_domain_test_leaves_the_original_gap_open() {
+        let mut graph = Graph::default();
+        let root = symbio_core::parser::parse(&mut graph, "y/4+0.00001/sin(x-0.113)").unwrap();
+        let mesh = sample(
+            &graph,
+            root,
+            &BTreeMap::new(),
+            [-1., 1.],
+            [-1., 1.],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(mesh.recovered_cells, 0);
+        assert!(mesh.masked_cells > 0);
+        assert!(height_at(&mesh, [2. * 0.113, 0.]).is_none());
+    }
+
+    #[test]
     fn positive_denominator_with_an_even_order_pole_is_not_bridged() {
         let mut g = Graph::default();
         let root = symbio_core::parser::parse(&mut g, "y+0.0000001/(x-0.123)^2").unwrap();
@@ -2208,7 +2329,7 @@ mod interior_curvature_tests {
             &BTreeMap::new(),
         )
         .unwrap();
-        assert_eq!(mesh.masked_cells, 8);
+        assert_eq!((mesh.masked_cells, mesh.recovered_cells), (0, 8));
         assert!(height_at(&mesh, [-2. + 4. * 0.123, 0.]).is_none());
     }
 
@@ -2307,7 +2428,7 @@ mod interior_curvature_tests {
     }
 
     #[test]
-    fn a_hole_at_a_new_triangle_centroid_masks_only_its_cell() {
+    fn a_hole_at_a_new_triangle_centroid_recovers_only_its_regular_region() {
         let mut g = Graph::default();
         // In the first cell, the first new face center is at column 1/9, row 4/9.
         let root = symbio_core::parser::parse(
@@ -2326,8 +2447,9 @@ mod interior_curvature_tests {
         )
         .unwrap();
         assert_eq!(mesh.omitted, 0);
-        assert_eq!(mesh.masked_cells, 1);
-        assert!(height_at(&mesh, [-1., -1.]).is_none());
+        assert_eq!((mesh.masked_cells, mesh.recovered_cells), (0, 1));
+        assert!(height_at(&mesh, [-1., -1.]).is_some());
+        assert!(height_at(&mesh, [-2. + 2. / 9., -2. + 8. / 9.]).is_none());
         assert!(!mesh.triangles.is_empty());
     }
 

@@ -584,3 +584,29 @@ Only the display mesh is clipped. Heights retain the existing float64 sampling. 
 | ![Quartic loop covered by two uncut faces](screenshots/quartic-loop-before.png) | ![Same Tauri view with two locally clipped faces](screenshots/quartic-loop-after.png) |
 
 The native windows used the same notebook, viewport, camera and playback position. The updated legend reported two locally clipped source faces. Within the central 880×374-pixel portion of the plot, the changed pixels occupied an 18×12-pixel box at the loop. The gap is subpixel in places at this scale. The mesh test measures the interior and exterior coverage independently of screen resolution. Another regression checks both wire crossings and their regular midpoint for a rotated mixed-term quartic on unequal axis ranges, in factored and expanded notation. Making its minimum positive leaves the mesh unclipped.
+
+## Recovering both sides of a pole
+
+Baseline `d63362d` and the updated macOS Tauri build opened copies of the same notebook on [−5, 5]². Its denominator changes sign at x = 0.113. The square root is undefined between x = −0.0410625 and x = −0.0370625. Both hazards occur between the lattice columns of the final 129×129 grid.
+
+```text
+y/4 + 0.00001/(x-0.113) + 0.001*sqrt((x+0.0390625)^2-0.000004)
+```
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Fully excluded cells | 256 | 0 |
+| Partially restored cells | 0 | 256 |
+| Valid area drawn to the left / right of the pole in its lattice column | 0% / 0% | 98.01% / 90.32% |
+| Valid area drawn to the left / right of the square-root gap in its lattice column | 0% / 0% | 92.22% / 92.22% |
+| Triangles / surface wire segments intersecting either exclusion | 0 / 0 | 0 / 0 |
+
+The regression sums triangle areas in the xy projection separately on each valid side, over the full y range. The pole column is [0.078125, 0.15625] and the square-root column is [−0.078125, 0]. Independent crossing counts check the x extrema of each triangle and surface segment against the analytical pole or undefined band.
+
+In the native Tauri window at the same camera position, the two broad white strips narrow to fine gaps. The updated graph legend reports 256 partially restored cells.
+
+| Before | After |
+| --- | --- |
+| ![Two wide strips of missing surface](screenshots/recovered-domain-before.png) | ![Locally restored surface beside each boundary](screenshots/recovered-domain-after.png) |
+
+Recovery uses at most 16×16 subdivisions per candidate cell and a shared limit of 65,536 small tiles per surface. A tile needs four valid samples and a box that excludes zeros of every modeled denominator and domain boundary. Safe exterior edges use the neighboring mesh's interpolation. Accepted vertices contribute their actual heights to the displayed scale. Tests also cover a pole on the lattice (`1/x`), an oblique pole, an even-order pole, axis assumptions and holes inside an original triangle. When a required boundary cannot be bounded, its cell stays masked.

@@ -7,6 +7,7 @@ type Affine = [f64; 3]; // x coefficient, y coefficient, constant
 
 mod polynomial;
 mod quartic;
+pub(super) mod recovery;
 
 struct Conic {
     axes: [(f64, Affine); 2],

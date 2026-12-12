@@ -1,4 +1,5 @@
 export default {
+  "surface_recovered_cells": "已局部恢复 {count} 个网格区域",
   "surface_clipped_faces": "已局部裁剪 {count} 个面",
   "surface_masked_cells": "已排除 {count} 个网格区域",
   "trace_play": "播放绘制过程",

@@ -1,4 +1,5 @@
 export default {
+  "surface_recovered_cells": "{count} cells partially restored",
   "surface_clipped_faces": "{count} faces locally clipped",
   "surface_masked_cells": "{count} cells masked",
   "trace_play": "Play graph trace",

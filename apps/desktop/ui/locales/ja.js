@@ -1,4 +1,5 @@
 export default {
+  "surface_recovered_cells": "{count} 区画を部分復元",
   "surface_clipped_faces": "{count} 面を局所的に切り抜き",
   "surface_masked_cells": "{count} 区画を除外",
   "trace_play": "描画を再生",

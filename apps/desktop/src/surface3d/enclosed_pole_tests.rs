@@ -324,3 +324,52 @@ fn mixed_quartic_clips_wires_and_leaves_positive_minima_intact() {
         }
     }
 }
+
+const RECOVERY: &str = "y/4+0.00001/(x-0.113)+0.001*sqrt((x+0.0390625)^2-0.000004)";
+
+#[test]
+fn recovery_keeps_both_sides_of_a_pole_and_a_domain_gap() {
+    let mesh = pole_mesh(RECOVERY);
+    assert_eq!(mesh.samples, 129 * 129);
+    let world = |v: &Vertex| {
+        [
+            2.5 * f64::from(v.position[0]),
+            2.5 * f64::from(v.position[2]),
+        ]
+    };
+    for (start, end, left, right) in [
+        (0.078125, 0.15625, 0.113, 0.113),
+        (-0.078125, 0., -0.0410625, -0.0370625),
+    ] {
+        let mut area = [0.; 2];
+        let mut bridges = [0; 2];
+        let intersects = |min: f64, max: f64| min <= right && max >= left;
+        for face in mesh.triangles.as_chunks::<3>().0 {
+            let [a, b, c] = face.each_ref().map(world);
+            let min = a[0].min(b[0]).min(c[0]);
+            let max = a[0].max(b[0]).max(c[0]);
+            if intersects(min, max) {
+                bridges[0] += 1;
+            }
+            if min >= start && max <= end && !intersects(min, max) {
+                area[usize::from(min > right)] +=
+                    cross([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]).abs() / 2.;
+            }
+        }
+        for line in mesh.lines[..mesh.surface_lines].as_chunks::<2>().0 {
+            let [a, b] = line.each_ref().map(world);
+            bridges[1] += usize::from(intersects(a[0].min(b[0]), a[0].max(b[0])));
+        }
+        let ratios = [
+            area[0] / ((left - start) * 10.),
+            area[1] / ((end - right) * 10.),
+        ];
+        println!(
+            "boundary {left}..{right}, retained {ratios:?}, crossing faces/wires {bridges:?}, whole masked {}",
+            mesh.masked_cells
+        );
+        assert_eq!(bridges, [0, 0]);
+        assert!(ratios.iter().all(|r| *r > 0.90));
+    }
+    assert_eq!((mesh.masked_cells, mesh.recovered_cells), (0, 256));
+}
