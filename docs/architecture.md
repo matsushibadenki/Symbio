@@ -1,7 +1,7 @@
 # Architecture / 構成 / 架构
 
 ```text
-Tauri child WebViews              CLI (JSONL)
+Tauri 2 WebviewWindow hosts       CLI / MCP / AI tools
   commands + bounded snapshots      commands
               │                       │
               └──────────┬────────────┘
@@ -15,16 +15,16 @@ Tauri child WebViews              CLI (JSONL)
           │                              │
     Rust CPU samples                atomic JSON file
           │
-    ThreeX retained Scene → wgpu Surface → native plot window
+    Retained Rust mesh → wgpu → docked or floating Graphs panel
 ```
 
 ## Rust ownership
 
-`crates/symbio-core` is GUI-independent. `Project` owns the hash-interned node arena (append-only between collections), branch cells, assumptions, selection and history. `AppCore` owns revision checks and bounded undo/redo. There is one `Shared<Session>` in Tauri app state. Child WebViews hold only presentation snapshots and uncommitted editor drafts, never an authoritative document or evaluator. The draft registry prevents losing pending edits on branch/history operations.
+`crates/symbio-core` is GUI-independent. `Project` owns the hash-interned node arena (append-only between collections), branch cells, assumptions, selection and history. `AppCore` owns revision checks and bounded undo/redo. Tauri manages a shared Rust `Session` for the active and retained documents. Child WebViews hold only presentation snapshots and uncommitted editor drafts, never an authoritative document or evaluator. The draft registry prevents losing pending edits on branch/history operations.
 
-`apps/desktop/src/layout.rs` owns a binary split/tab tree. `workspace.rs` manages stable child WebView identities, native reparenting, drop previews and revision-checked transitions. `window_placement.rs` restores geometry against current monitor bounds and DPI. The layout is separate from the mathematical document.
+`apps/desktop/src/layout.rs` owns a binary split/tab tree. `workspace.rs` creates independent WebviewWindow hosts and manages stable child WebView identities, native reparenting, drop previews and revision-checked transitions. `window_placement.rs` restores geometry against current monitor bounds and DPI. The layout is separate from the mathematical document.
 
-`Plot` is app-owned Rust state holding the retained scene, GPU device/surface and scale. JavaScript sends only a cell ID. CPU sampling runs on a blocking worker; CAMetalLayer creation and presentation run on the macOS UI thread. Scene geometry and pixel frames never cross the JavaScript bridge. This initial plot is a separate native window, not yet a dockable GPU panel.
+The Graphs panel uses one Rust-owned sampling queue and native renderer for 2D curves and 3D surfaces. The WebView issues commands for selection, ranges, parameters, camera and playback. Rust keeps sampled values and vertex buffers local and returns small status snapshots, projected labels and playback readouts.
 
 ## Semantic representation
 
@@ -36,7 +36,7 @@ The kernel conservatively declines unsupported transforms. Symbolic output is no
 
 ## Persistence and concurrency
 
-Every mutation supplies the current revision. Validation precedes commit; conflicts and domain errors leave the document unchanged. Assumption changes recalculate affected current-branch cells using persisted calculation recipes. Branches share immutable graph nodes but own distinct cells and assumptions. Reference nodes resolve authored definitions within the active branch; branch merging remains unsupported.
+Every mutation supplies the current revision. Validation precedes commit. A rejected command leaves the document unchanged. A valid edit that invalidates a dependent calculation clears its stale output and records the error. Assumption changes recalculate affected current-branch cells using persisted calculation recipes. Branches share immutable graph nodes but own distinct cells and assumptions. Reference nodes resolve authored definitions within the active branch; branch merging remains unsupported.
 
 An advisory file lock excludes cooperating writers. Saving compares file bytes with the loaded baseline, then writes/syncs a same-directory temporary file, atomically renames it and syncs the directory on Unix. Files larger than 8 MiB are rejected. Invalid/version-mismatched documents are not silently replaced. This detects external changes but is not a distributed filesystem transaction.
 
@@ -46,7 +46,7 @@ Resource limits include 16,000 SEG nodes, 128 cells per branch, 16 branches, 64 
 
 New CAS, proof and simulation adapters should return explicit engine/version, assumptions, precision, trust and evidence, through the same transaction layer. Mature CAS/FLINT/Lean/Julia integration is intentionally deferred. An e-graph must carry conditional rewrite validity and bounded time/memory. GPU numeric acceleration must not inherit certified status from a CPU result automatically.
 
-A future MCP gateway should invoke this core with explicit file/network grants; it should not automate the GUI. Content-addressed experiment blobs, complete audit replay and incremental dependencies belong in separate storage/runtime crates as they become substantial. The initial cohesive core avoids empty crates that imply nonexistent engines.
+The desktop and CLI share `symbio-research` for AI proposals and kernel calculations. Notebook edits require explicit approval against the current document and revision. Handwriting inference lives in the reusable `symbio-handwriting` crate. The desktop manages model selection, cancellation and ink revisions. Corrected LaTeX follows the same preview and definition path as keyboard input.
 
 ## Formula presentation and structured evaluation
 
@@ -60,21 +60,21 @@ Rust generates MathML with native fraction, integral limit, derivative, matrix-t
 
 ## Dependency runtime
 
-`dependencies.rs` validates a branch-local cell DAG, resolves explicit `reference` nodes and expands authored definitions before algebra. It computes a deterministic topological order, affected downstream closure and conservative assumption users. The transaction layer replays each affected cell's persisted calculation recipe. Mathematical failures clear stale outputs and retain editable source/error state; graph structure and resource failures roll back atomically.
+`dependencies.rs` validates a branch-local cell DAG, resolves explicit `reference` nodes and expands authored definitions before algebra. It computes a deterministic topological order and the affected downstream closure. Invalidation and output evidence use the same assumption dependencies, including symbols checked by dimension analysis, solver targets and numeric bindings. The transaction layer replays each affected cell's persisted calculation recipe. Mathematical failures clear stale outputs and retain editable source/error state; graph structure and resource failures roll back atomically.
 
 Cached resolved roots are checked against authored definitions during file validation. Loading initializes missing legacy caches and recovers audited calculation parameters when available. Derived recipes/results are branch-local and part of Undo snapshots. The WebView draws at most 128 cell nodes from Rust-owned edges; it does not resolve references or evaluate formulas. Diagram geometry uses CSSOM properties compatible with the existing strict CSP, and skipped-level edges route around intermediate nodes.
 
 The inspector opens the dependency diagram in a dedicated native window with adjustable zoom. All graph windows subscribe to the same Rust document; node selection and recalculation use the common command API.
 
-## Native 3D surface panel
+## Native Graphs panel
 
 `surface3d.rs` owns cell selection, independent x/y domains, orbit camera and bounded CPU sampling over resolved SEG definitions. Edit publication schedules a new generation; stale sampler jobs cannot replace newer selections or ranges. Unsupported / undefined inputs clear the retained mesh and publish an explicit view error. These are session view settings, separate from the mathematical document and its Undo stack.
 
 `surface_gpu.rs` owns a shared device, triangle / line buffers and native presentation targets for every possible dock host. Host surfaces are created on AppKit's thread before child WebViews. Each render uses Rust dock geometry for viewport / scissor and shares mesh buffers when the panel floats or returns. A transparent WebView carries opaque controls, MathML and pointer / keyboard commands above the native surface. No texture readback, frame transport or JavaScript geometry generation occurs. ThreeX supplies camera projection mathematics; native region and retained buffer patterns follow the existing ThreeX/ATOM implementation.
 
-Dock layout version 4 migrates v1–v3 layouts to include the new surface panel, preserving existing panel identities and placement. The new panel joins a docked Notebook as a tab, or floats when Notebook is already floating. New and reset layouts use three columns with a wide central Notebook / 3D tab group. Existing v4 custom layouts remain saved until Reset workspace is requested. Floating-window preferences migrate three host slots to four.
+Dock layout version 4 migrates v1–v3 layouts to include the new surface panel, preserving existing panel identities and placement. The new panel joins a docked Notebook as a tab, or floats when Notebook is already floating. New and reset layouts use three columns with a wide central Notebook / Graphs tab group. Existing v4 custom layouts remain saved until Reset workspace is requested. Floating-window preferences migrate three host slots to four.
 
-`axes3d.rs` builds colored boundary rulers with bounded 1/2/2.5/5/10 tick spacing. Mesh normalization and ruler mapping use the same independent domain bounds and original sampled z extrema. Rust projects small semantic text anchors with the exact GPU camera and WebGPU screen convention. The transparent WebView lays out those labels and suppresses overlaps; no vertex or frame data crosses IPC. GPU ruler line storage is a bounded reusable buffer. The controls reserve 210 logical pixels above the viewport; native scissor and WebView stage share that geometry. Domain updates validate both axes before publication, and invalidate outstanding sampler generations while holding the same view-state lock.
+`axes3d.rs` builds colored boundary rulers with bounded 1/2/2.5/5/10 tick spacing. Mesh normalization and ruler mapping use the same independent domain bounds and original sampled z extrema. Rust projects small semantic text anchors with the exact GPU camera and WebGPU screen convention. The transparent WebView lays out those labels and suppresses overlaps; no vertex or frame data crosses IPC. GPU ruler line storage is a bounded reusable buffer. The viewport and native scissor share the same geometry. The equation overlays the graph in both modes. Domain updates validate both axes before publication, and invalidate outstanding sampler generations while holding the same view-state lock.
 
 ## Collection and graph-based editing
 
@@ -126,14 +126,16 @@ Calculus exchange maps explicit `D`, `Integrate`, `Sum` and `Product` into exist
 
 The core embeds Cargo.lock bytes at compile time and hashes them when capturing/verifying reproduction packages, together with compile-target constants and the core numeric policy. No subprocess, network request, path enumeration or host identity is needed. Optional manifest serialization omits absent fields to preserve legacy v1 checksum bytes. Validation bounds the manifest before replay. Report environment differences remain distinct from result evidence, and the WebView receives only the structured read-only report.
 
-## Stateless MCP process
+## MCP access to saved research
 
-The CLI's `mcp` entry point owns a local synchronous JSON-RPC lifecycle and serves two bundled tool schemas. Each calculation creates a fresh Rust AppCore, applies bounded assumptions/source/transformation commands with AI attribution, and returns cell evidence plus reachable SEG inspection. No ProjectStore, shared desktop session, executable settings or network listener is opened. Tool operation allowlisting excludes external CAS even when its interpreter is configured in the environment. Numeric bindings require explicit evaluation. Protocol/shape errors and kernel computation errors use separate MCP error paths. The original project-based JSONL entry point is retained.
+The [MCP adapter](mcp.md) serves scratch calculations and previews over stdio. Each calculation uses a fresh AppCore and a bounded set of commands. The optional `--read-project` argument enables a separate read-only tool for one saved project and branch. With `--follow-saves`, the adapter checks project identity and branch on each read. The desktop session and external CAS stay outside the tool interface.
+
+## Polynomial solving
 
 The optional `solve_polynomial` path reuses the same numeric-only CAS factor worker. Rust verifies the complete product identity, normalizes each factor to monic form, invokes its own real linear/quadratic solver, and combines unique roots. Unsupported higher-degree residual factors fail the transaction instead of publishing partial roots. The SEG persisted Solutions capacity is bounded at 32, matching the supported polynomial degree. Saved calculation recipes and external-replay permission gating cover both factorization and polynomial solving.
 
 ## Bounded OpenMath exchange
 
-`openmath.rs` resolves XML namespaces with `quick-xml`, builds a size/depth/node-limited local tree, and maps an explicit dictionary allowlist into the existing exact MathJSON decoder and SEG. No XML entity resolver, dictionary download, macro execution or external reference is available. Unknown semantics fail before document creation. Matrix constructors, equality, determinant, transpose and explicitly bound scalar calculus are supported; other matrix arithmetic and general function objects remain outside the XML subset. MathJSON and OpenMath map determinant/transpose into the same typed SEG calls; shape checks reject scalar inputs and nonsquare determinants before document creation. Unary lambdas map to existing scoped SEG operators; derivative/primitive function values require explicit application at their own named variable. Definite-integral bounds use oriented intervals, and sums/products use integer intervals.
+`openmath.rs` resolves XML namespaces with `quick-xml`, builds a size/depth/node-limited local tree, and maps an explicit dictionary allowlist into the existing exact MathJSON decoder and SEG. No XML entity resolver, dictionary download, macro execution or external reference is available. Unknown semantics fail before document creation. The [OpenMath contract](openmath.md) lists the supported matrix and vector operators, general function applications, equations and scalar calculus. MathJSON and OpenMath map determinant/transpose into the same typed SEG calls; shape checks reject scalar inputs and nonsquare determinants before document creation. Unary lambdas map to existing scoped SEG operators; derivative/primitive function values require explicit application at their own named variable. Definite-integral bounds use oriented intervals, and sums/products use integer intervals.
 
 Exports expand authored references and carry the name and explicit assumptions through the experimental `symbio_context1.context` semantic attribution. This extension must be understood by a receiver to preserve its meaning; it is not an official OpenMath content dictionary. GUI exchanges share the native picker, document-generation, draft and file-operation guards with MathJSON. The CLI uses the same codecs and atomic no-clobber writes. Import creates a separate untitled document. Revealing the notebook after the native picker retries transient dock contention for at most about one second and checks document ownership on every attempt.

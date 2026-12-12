@@ -30,6 +30,12 @@ Each result compares:
 
 `matched` means a recorded result and its evidence matched. `error_reproduced` means the same error code occurred; it does not mean a valid mathematical result was obtained. Missing recipes or missing expectations are `skipped`; empty packages are never reported as fully reproduced. `mismatch` lists changed fields. The overall `reproduced` flag requires all cells to match a result or error and the package engine identifier to match the current engine.
 
+### Assumptions and numeric storage
+
+The package keeps the full branch context. Each newly computed cell records the conditions used by its resolved expression, including symbols checked for dimensions, solver targets and supplied numeric bindings. Adding an unrelated assumption leaves the cell's evidence stable. Replay also recognizes the complete branch-wide condition prefix written by early v1 versions. Changed applicable conditions, binding values and operation notes still produce differences.
+
+The JSON reader preserves binary64 values across save and reopen, including values whose shortest decimal representation falls close to a rounding boundary. This preserves the recorded bits of numeric inputs and results. It cannot recover precision already lost before saving.
+
 ## Boundaries
 
 This is **current-branch recipe replay**, not complete historical event replay, independent CAS validation, a digital signature or a formal proof. Anyone can recompute the checksum; it detects accidental changes, not trusted authorship. Matching identical erroneous kernels does not prove mathematical correctness. Structurally different but mathematically equivalent expressions may be reported as differences.

@@ -642,10 +642,14 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
             structured::shape(&p.graph, root)?;
             algebra::dimension(&p.graph, root, &p.current().assumptions, 0)?;
             let assumptions = p.current().assumptions.clone();
-            let mut conditions: Vec<String> = assumptions
-                .iter()
-                .map(|(symbol, assumption)| assumption.condition_text(symbol))
-                .collect();
+            let plan = Calculation {
+                operation: operation.clone(),
+                variable: variable.clone(),
+                bindings: bindings.clone(),
+                max_width: max_width.clone(),
+                ..Default::default()
+            };
+            let mut conditions = dependencies::assumption_conditions(p, root, &plan);
             let approximate = p.graph.contains_approximate(root);
             if approximate && !matches!(operation.as_str(), "compute" | "simplify" | "evaluate") {
                 return Err(Error::Unsupported(
@@ -827,13 +831,7 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
             c.output = Some(output);
             c.calculation_error = None;
             c.calculated_revision = Some(revision);
-            c.calculation = Some(Calculation {
-                operation: operation.clone(),
-                variable: variable.clone(),
-                bindings: bindings.clone(),
-                max_width: max_width.clone(),
-                ..Default::default()
-            });
+            c.calculation = Some(plan);
             p.current_mut().selected = Some(*id);
         }
         Command::Substitute { id, values } => {
@@ -854,10 +852,12 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                 ));
             }
             let result = substitution::apply(&mut p.graph, root, values, &assumptions)?;
-            let mut conditions: Vec<String> = assumptions
-                .iter()
-                .map(|(symbol, assumption)| assumption.condition_text(symbol))
-                .collect();
+            let plan = Calculation {
+                operation: "substitute".into(),
+                exact_bindings: values.clone(),
+                ..Default::default()
+            };
+            let mut conditions = dependencies::assumption_conditions(p, root, &plan);
             conditions.extend(values.iter().map(|(s, v)| format!("{s} = {v}")));
             let revision = p.revision.checked_add(1).ok_or(Error::Limit)?;
             let cell = p
@@ -875,11 +875,7 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                 conditions,
                 engine: ENGINE.into(),
             });
-            cell.calculation = Some(Calculation {
-                operation: "substitute".into(),
-                exact_bindings: values.clone(),
-                ..Default::default()
-            });
+            cell.calculation = Some(plan);
             cell.calculated_revision = Some(revision);
             cell.calculation_error = None;
             p.current_mut().selected = Some(*id);

@@ -73,6 +73,114 @@ fn checksum_rejects_edits_and_resealed_changed_source_is_recomputed() {
     assert!(r.cells[0].result_mathml.as_ref().unwrap().contains("2"));
 }
 #[test]
+fn replay_tracks_only_the_assumptions_used_by_each_recipe() {
+    let mut c = core();
+    define(&mut c, None, "a", "x^2");
+    define(&mut c, None, "b", "@a+1");
+    edit(
+        &mut c,
+        Command::Substitute {
+            id: 2,
+            values: std::collections::BTreeMap::from([("x".into(), "2".into())]),
+        },
+    );
+    for (symbol, domain) in [("x", Domain::Real), ("y", Domain::Positive)] {
+        edit(
+            &mut c,
+            Command::Assume {
+                symbol: symbol.into(),
+                assumption: Assumption {
+                    domain,
+                    ..Default::default()
+                },
+            },
+        );
+    }
+    let package = capture(c.project()).unwrap();
+    assert!(verify(&package).unwrap().reproduced);
+    edit(&mut c, Command::Recalculate { id: None });
+    let refreshed = capture(c.project()).unwrap();
+    for (old, new) in package.payload.cells.iter().zip(&refreshed.payload.cells) {
+        assert_eq!(old.expected, new.expected);
+    }
+    let mut legacy = package;
+    let conditions = &mut legacy.payload.cells[1]
+        .expected
+        .output
+        .as_mut()
+        .unwrap()
+        .conditions;
+    assert_eq!(conditions, &["x: real", "x = 2"]);
+    conditions.insert(1, "y: positive".into());
+    seal(&mut legacy);
+    assert!(verify(&legacy).unwrap().reproduced);
+    legacy.payload.assumptions.get_mut("x").unwrap().domain = Domain::Nonnegative;
+    seal(&mut legacy);
+    assert_eq!(verify(&legacy).unwrap().mismatched, 2);
+}
+
+#[test]
+fn numeric_bindings_and_results_survive_disk_and_recipe_roundtrips_bit_for_bit() {
+    let mut c = core();
+    define(&mut c, None, "a", "x");
+    let x = 2.7502931836911926_f64;
+    edit(
+        &mut c,
+        Command::Transform {
+            id: 1,
+            operation: "evaluate".into(),
+            variable: "x".into(),
+            max_width: None,
+            bindings: std::collections::BTreeMap::from([("x".into(), x)]),
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::open(dir.path().join("float.symbio")).unwrap();
+    store.save(c.project()).unwrap();
+    let loaded = store.load().unwrap().unwrap();
+    let cell = &loaded.current().cells[0];
+    assert_eq!(
+        cell.calculation.as_ref().unwrap().bindings["x"].to_bits(),
+        x.to_bits()
+    );
+    assert_eq!(
+        cell.output.as_ref().unwrap().value.unwrap().to_bits(),
+        x.to_bits()
+    );
+    let bytes = to_bytes(&capture(&loaded).unwrap()).unwrap();
+    assert!(verify(&from_bytes(&bytes).unwrap()).unwrap().reproduced);
+}
+
+#[test]
+fn numeric_constraints_on_extra_bindings_trigger_recalculation() {
+    let mut c = core();
+    define(&mut c, None, "a", "1");
+    edit(
+        &mut c,
+        Command::Transform {
+            id: 1,
+            operation: "evaluate".into(),
+            variable: "x".into(),
+            max_width: None,
+            bindings: std::collections::BTreeMap::from([("y".into(), -2.)]),
+        },
+    );
+    edit(
+        &mut c,
+        Command::Assume {
+            symbol: "y".into(),
+            assumption: Assumption {
+                domain: Domain::Positive,
+                ..Default::default()
+            },
+        },
+    );
+    let report = verify(&capture(c.project()).unwrap()).unwrap();
+    assert_eq!(report.errors_reproduced, 1);
+    assert!(report.reproduced);
+}
+
+#[test]
 fn numeric_bits_conditions_and_engine_differences_are_reported() {
     let mut c = core();
     define(&mut c, None, "model", "x^2-y^2");

@@ -14,7 +14,8 @@ with tempfile.TemporaryDirectory(prefix='symbio-openmath-') as directory:
     r=run('import-openmath',source,study);assert r.returncode==0,r.stderr
     result=json.loads(r.stdout)['cells'][0]['result_text'];assert result=='27021597764222980/3'
     assert source.read_bytes()==original
-    assert run('export-openmath',study,xml).returncode==0
+    exported = run('export-openmath', study, xml)
+    assert exported.returncode == 0, (exported.returncode, exported.stderr)
     tree=ET.fromstring(xml.read_bytes());ns={'om':'http://www.openmath.org/OpenMath'}
     assert tree.tag=='{http://www.openmath.org/OpenMath}OMOBJ'
     context=json.loads(tree.find('om:OMATTR/om:OMATP/om:OMSTR',ns).text)

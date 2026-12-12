@@ -1,5 +1,9 @@
 # Symbio · Symbolic Intelligence Workbench
 
+Symbio is a research notebook for reproducible mathematics. Write formulas in LaTeX or expressions, connect cells, explore assumptions on separate branches and replay calculations from source. The Tauri desktop app, CLI and AI tools share the Rust calculation kernel.
+
+[Build and run](#build-and-run) · [Workspace](#using-the-workspace) · [Reproduce a calculation](#reproduce-a-calculation) · [Roadmap](docs/roadmap.md)
+
 ## License and third-party components
 
 Symbio's original application code is licensed under the **MIT License**; see [LICENSE](LICENSE) for the full terms. MIT permits use, copying, modification, distribution, sublicensing and commercial use, provided the copyright and permission notices are retained in copies or substantial portions. The software is provided "AS IS", without warranty, and the authors disclaim liability as stated in the license.
@@ -66,7 +70,7 @@ To open a specific document, create its parent directory first, then run:
 cargo run --locked -p symbio-desktop -- --project /absolute/path/study.symbio
 ```
 
-If the document does not exist, Symbio creates polynomial and `sqrt(x^2)` examples. Without a project argument, it uses `workspace.symbio` in Tauri's application data directory, normally `~/Library/Application Support/dev.symbio.workbench/` on macOS. Dock layouts are stored in `dock-layout.json` in the application configuration directory. Set `SYMBIO_LAYOUT_PATH` to isolate layout persistence during testing.
+If the document does not exist, Symbio creates polynomial and `sqrt(x^2)` examples. Without a project argument, it reopens the last remembered file if available and otherwise uses `workspace.symbio` in Tauri's application data directory, normally `~/Library/Application Support/dev.symbio.workbench/` on macOS. Dock layouts are stored in `dock-layout.json` in the application configuration directory. Set `SYMBIO_LAYOUT_PATH` to isolate layout persistence during testing.
 
 The toolbar supports English, Japanese and Simplified Chinese. Expression mode requires explicit multiplication (`2*x`); LaTeX mode also accepts `2x` and previews formulas while editing. Select a cell from Objects or its numbered button to expose calculation controls. Use the pencil to edit source, the checkmark to apply edits, and **⌘S** to save. Windows and Linux builds have not been tested.
 
@@ -182,9 +186,9 @@ KOMYAKU's **↙ .symbio** reads the selected equation from the active branch of 
 ## Implementation boundaries
 
 - SEG is an immutable, structurally shared DAG. Structural identity is distinct from mathematical equivalence.
-- Integers, rationals and finite decimal input are exact. Arbitrary-precision floating point, complex numeric evaluation and certified interval arithmetic are unavailable.
+- Notebook integers, rationals and ordinary finite decimal literals are exact. MathJSON decimal and exponent literals carry approximate trust. Arbitrary-precision floating point, complex numeric evaluation and certified interval arithmetic are unavailable.
 - `sqrt(x^2)` simplifies to `abs(x)` for real `x`, to `x` for nonnegative or positive `x`, and to `−x` for nonpositive or negative `x`. It remains unchanged for complex or unspecified domains. `x/x` is not cancelled without a nonzero assumption.
-- Rational-coefficient, single-variable polynomials up to degree 32 support expansion, differentiation and integration. Differentiation also covers selected elementary functions. General integration, factorization and higher-degree equation solving are unsupported.
+- Rational-coefficient, single-variable polynomials up to degree 32 support expansion, differentiation and integration. Differentiation also covers selected elementary functions. The optional SymPy adapter factors rational polynomials and enables exact real solutions when all factors have degree one or two. See [CAS limits](docs/cas.md).
 - Cell references and recalculation are local to the active branch. References must name existing cells. Dependency expansion is bounded by the graph, source and nesting limits; unused nodes are collected automatically or through the inspector. The 16,000-node limit still bounds live structure and individual operations.
 - Results are `symbolic` or `approximate`. `conjecture` is a reserved data type. The release does not issue `verified` or `certified_numeric` results or claim formal proofs or certified numerical errors.
 - `.symbio` v1 is readable JSON. SQLite containers, content-addressed data, complete event replay and branch merging remain future work. The audit retains 256 events; Undo stacks are not persisted.
@@ -195,13 +199,17 @@ KOMYAKU's **↙ .symbio** reads the selected equation from the active branch of 
 ## Development checks
 
 ```sh
-cargo test --locked -p symbio-core -p symbio-research -p symbio-cli -p symbio-desktop
-cargo clippy --locked -p symbio-core -p symbio-research -p symbio-cli -p symbio-desktop --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo clippy --locked -p symbio-core -p symbio-research -p symbio-cli -p symbio-desktop -p symbio-handwriting --all-targets -- -D warnings
 python3 scripts/smoke-cli.py
+python3 scripts/smoke-reproduction.py
+python3 scripts/smoke-branch-comparison.py
+python3 scripts/smoke-mathjson.py
+python3 scripts/smoke-openmath.py
 python3 scripts/smoke-math-keyboard.py
 node --check apps/desktop/ui/app.js
 node --check apps/desktop/ui/dock.js
-node --test scripts/math-keyboard.test.mjs scripts/latex-preview.test.mjs scripts/dependency-layout.test.mjs
+node --test scripts/*.test.mjs
 ```
 
 Serving `apps/desktop/ui` through a static server provides a **read-only** preview of sample data generated by Rust. The browser does not contain an alternative JavaScript calculation engine.
@@ -233,7 +241,7 @@ Read the [reproduction contract](docs/reproduction.md). This is bounded current-
 
 ## MathJSON expression exchange
 
-**Structure & history → MathJSON** exports the selected definition with resolved references and explicit assumptions, or imports a supported exact MathJSON expression into a new untitled document. It supports basic arithmetic, exact integers/rationals, elementary functions, equations, rectangular matrices, explicit derivatives/integrals and finite sums/products. Large integers remain exact. Unsupported constructs are rejected rather than converted to text.
+**Structure & history → MathJSON** exports the selected definition with resolved references and explicit assumptions, or imports a supported expression into a new untitled document. It supports basic arithmetic, exact integers/rationals, elementary functions, equations, rectangular matrices, explicit derivatives/integrals and finite sums/products. Large integers remain exact. Approximate literals preserve trailing zeros and optional precision metadata, as in `{"num":"1.2300","precision":5}`.
 
 ```sh
 cargo run --locked -p symbio-cli -- export-mathjson study.symbio expression.mathjson.json
@@ -262,11 +270,11 @@ MathJSON import/export also preserves explicit derivatives, definite/indefinite 
 
 ### Reproduction environment comparison
 
-New reproduction packages record a bounded exporter kernel manifest: build-target OS/architecture, pointer width, byte order, core package version, numeric policy and embedded Cargo.lock SHA-256. GUI and CLI compare these fields separately from result replay. Older packages report an unrecorded environment. This is not a complete historical environment, source/binary fingerprint or environment installer. See [the reproduction contract](docs/reproduction.md).
+The GUI and CLI compare the exporter’s OS and CPU target, pointer width, byte order, kernel version, numeric policy, compiler, selected build settings and SHA-256 digests of Cargo.lock and the kernel source. The source digest includes the embedded Python CAS worker. Installed Python and SymPy contents are outside its scope. Differences appear separately from mathematical replay. Older packages can omit all or part of this metadata.
 
 ### Local MCP tools
 
-Run `symbio-cli mcp` for stateless Rust calculations and LaTeX previews over MCP stdio. Tools return structured SEG, MathML and mathematical evidence through published JSON Schemas. They do not access open documents, write files, invoke external CAS or retain assumptions across calls. See [setup, protocol and limits](docs/mcp.md).
+Run `symbio-cli mcp` for stateless Rust calculations and LaTeX previews over MCP stdio. Tools return structured SEG, MathML and mathematical evidence through published JSON Schemas. Add `--read-project /absolute/path/study.symbio` to grant read-only access to a saved branch. Add `--follow-saves` to refresh it after saves. Scratch calculations stay isolated from the notebook. See [setup, protocol and limits](docs/mcp.md).
 
 ### Higher-degree polynomial equations
 
@@ -278,21 +286,13 @@ With local SymPy configured, the equation action `x = ? · CAS` finds exact real
 
 ### OpenMath XML exchange
 
-**Structure & history → OpenMath** imports or exports an exact XML subset: rational numbers, scalar arithmetic/functions, equations, matrix constructors, determinants and transposes. Authored definitions retain explicit assumptions in a documented Symbio semantic context attribute. Plain objects import without inferred assumptions. CLI commands are `export-openmath PROJECT XML` and `import-openmath XML NEW_PROJECT`; existing files are never overwritten. See [supported meanings and limits](docs/openmath.md).
+**Structure & history → OpenMath** exchanges exact expressions and explicit assumptions. Use `export-openmath PROJECT XML` or `import-openmath XML NEW_PROJECT` in the CLI. Both commands require a new destination.
 
-OpenMath exchange also supports explicitly bound derivatives, indefinite/definite integrals and finite sums/products, preserving the authored operation and its scope. See the [calculus XML example](examples/calculus.openmath.xml). Function application is limited to the same named variable for derivatives and primitives; general function evaluation remains unsupported.
+- Bound derivatives, integrals, finite sums and products keep the authored operation and variable scope. See the [calculus example](examples/calculus.openmath.xml).
+- Matrix and vector operations preserve operand order across OpenMath and MathJSON. Examples include transpose, inverse, matrix multiplication, dot and cross products, and Kronecker products. The Rust kernel checks shapes and reports singular inverses as domain errors. See the [transpose example](examples/transpose.openmath.xml).
+- General function applications retain names, argument order and nesting. See the [OpenMath contract](docs/openmath.md) for the supported dictionaries and evaluation limits.
 
-Matrix exchange preserves authored `Determinant` and `Transpose` operations in MathJSON and their `linalg1` counterparts in OpenMath. Rectangular transposes and exact rational determinants run in Rust. See the [transpose XML example](examples/transpose.openmath.xml). Other OpenMath matrix arithmetic remains unsupported.
-
-Reproduction environment reports also compare the build-time Rust compiler version. Older packages remain readable, with missing compiler metadata shown separately from mathematical replay success.
-
-Reproduction packages also compare a build-time SHA-256 fingerprint of the Rust core source set. This detects source changes under the same package version; it does not identify the complete application binary.
-
-Reproduction reports include selected core build settings: target, optimization level, debug assertions and CPU features. These are compared independently from mathematical replay; missing legacy data is reported as an environment difference.
-
-MathJSON matrix-by-matrix products now export with explicit `MatrixMultiply(A, B)`, preserving operand order and validating dimensions. Existing `Multiply` matrix inputs remain supported; Hadamard products and vector products are outside this subset.
-
-MathJSON `Inverse(matrix)` now connects to the exact Rust matrix evaluator. Nonsquare inputs are rejected; singular inverses remain domain errors, and inverse notation may normalize to a matrix power of −1 during LaTeX exchange.
+### Graph sampling and domain boundaries
 
 A fully valid 65×65 surface grid refines once to 129×129 if a normalized second difference exceeds 0.02 or a cell probe differs from bilinear interpolation by more than 2% of the sampled height span, allowing for roundoff. Each cell is checked at its center, four edge midpoints and both triangle centroids. An undefined, nonfinite or out-of-range probe rejects the coarse face.
 
@@ -308,8 +308,7 @@ For quartic denominators, including those with mixed terms, the renderer bounds 
 
 Both 2D and 3D graphs display their typeset equation in a padded overlay. Nested fractions use their natural height. An equation wider or taller than the available card can scroll independently of the graph. [Narrow 2D graph](docs/screenshots/curve-nested-fractions.png)
 
-
-Core source fingerprint v2 also covers the embedded Python CAS worker, so changes to its computation/protocol code are detected even when Rust sources are unchanged. Installed Python and SymPy contents are not fingerprinted.
+### Elementary integration
 
 Exact symbolic integration now also handles sin, cos and exp of rational affine arguments, such as `sin(2*x+1)` or `exp(x/3-1/2)`. The inverse chain-rule factor remains rational. Nonlinear arguments and unknown symbolic slopes remain unsupported; indefinite results retain the arbitrary-constant condition.
 

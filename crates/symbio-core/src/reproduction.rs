@@ -518,7 +518,28 @@ pub fn verify_with_cas(package: &Package, allow_cas: bool) -> Result<Report> {
                                 }
                             })
                         });
-                    expected(&project.graph, cell)?
+                    let mut replayed = expected(&project.graph, cell)?;
+                    // Early v1 writers prefixed every result with all branch assumptions.
+                    // Reconstruct that layout only for an exact, complete legacy prefix.
+                    // Keep the independently computed bindings and operation notes.
+                    if let (Some(saved), Some(actual)) =
+                        (&original.expected.output, &mut replayed.output)
+                        && saved.conditions != actual.conditions
+                    {
+                        let branch_conditions: Vec<_> = project
+                            .current()
+                            .assumptions
+                            .iter()
+                            .map(|(name, a)| condition(&a.condition_text(name)))
+                            .collect();
+                        if saved.conditions.starts_with(&branch_conditions) {
+                            let root = cell.resolved_root.unwrap_or(cell.root);
+                            let count =
+                                dependencies::assumption_conditions(&project, root, plan).len();
+                            actual.conditions.splice(..count, branch_conditions);
+                        }
+                    }
+                    replayed
                 }
                 Err(error) => Expected {
                     output: None,

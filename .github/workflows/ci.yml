@@ -22,14 +22,21 @@ jobs:
       - name: Rust formatting and lint
         run: |
           cargo +stable fmt --all -- --check
-          cargo +stable clippy --locked -p symbio-core -p symbio-research -p symbio-cli -p symbio-desktop --all-targets -- -D warnings
-      - name: Core, research and CLI tests
-        run: cargo +stable test --locked -p symbio-core -p symbio-research -p symbio-cli
+          cargo +stable clippy --locked -p symbio-core -p symbio-research -p symbio-cli -p symbio-desktop -p symbio-handwriting --all-targets -- -D warnings
+      - name: Rust workspace tests
+        run: cargo +stable test --locked --workspace
       - name: UI module tests
         run: node --test scripts/*.test.mjs
-      - name: CLI and MCP smoke checks
+      - name: CLI, notebook, exchange and MCP smoke checks
+        env:
+          RUSTUP_TOOLCHAIN: stable
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install jsonschema==4.25.1
-          RUSTUP_TOOLCHAIN=stable .venv/bin/python scripts/smoke-cli.py
-          RUSTUP_TOOLCHAIN=stable .venv/bin/python scripts/smoke-mcp.py
+          .venv/bin/python scripts/smoke-cli.py
+          .venv/bin/python scripts/smoke-mcp.py
+          .venv/bin/python scripts/smoke-reproduction.py
+          .venv/bin/python scripts/smoke-branch-comparison.py
+          .venv/bin/python scripts/smoke-math-keyboard.py
+          .venv/bin/python scripts/smoke-mathjson.py
+          .venv/bin/python scripts/smoke-openmath.py

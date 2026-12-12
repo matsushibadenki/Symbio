@@ -245,32 +245,58 @@ pub fn recalculate(p: &mut Project, seeds: BTreeSet<u64>) -> Result<()> {
     p.current_mut().selected = selected;
     Ok(())
 }
+// Use the same dependency set for invalidation and recorded evidence. The
+// dimension checker also visits symbols inside binders, so free symbols alone
+// would miss some changes to assumptions.
+fn assumption_symbols<'a>(
+    graph: &'a Graph,
+    root: Id,
+    plan: Option<&'a Calculation>,
+) -> BTreeSet<&'a str> {
+    let mut symbols = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![root];
+    while let Some(id) = todo.pop() {
+        if seen.insert(id) {
+            if let Node::Symbol(name) = &graph.nodes[id] {
+                symbols.insert(name.as_str());
+            }
+            todo.extend(graph.nodes[id].children());
+        }
+    }
+    if let Some(plan) = plan {
+        match plan.operation.as_str() {
+            // A constant equation can still depend on the solver variable's domain.
+            "solve" | "solve_polynomial" | "count_real_roots" | "isolate_real_roots" => {
+                symbols.insert(&plan.variable);
+            }
+            // Numeric evaluation validates every supplied binding.
+            "evaluate" => symbols.extend(plan.bindings.keys().map(String::as_str)),
+            _ => {}
+        }
+    }
+    symbols
+}
+
+pub(crate) fn assumption_conditions(p: &Project, root: Id, plan: &Calculation) -> Vec<String> {
+    let assumptions = &p.current().assumptions;
+    assumption_symbols(&p.graph, root, Some(plan))
+        .into_iter()
+        .filter_map(|name| assumptions.get(name).map(|a| a.condition_text(name)))
+        .collect()
+}
+
 pub fn assumption_users(p: &Project, symbol: &str) -> BTreeSet<u64> {
     p.current()
         .cells
         .iter()
         .filter(|cell| {
-            // A constant equation can still depend on the solver variable's domain.
-            if cell.calculation.as_ref().is_some_and(|plan| {
-                plan.variable == symbol
-                    && matches!(
-                        plan.operation.as_str(),
-                        "solve" | "solve_polynomial" | "count_real_roots" | "isolate_real_roots"
-                    )
-            }) {
-                return true;
-            }
-            let mut seen = BTreeSet::new();
-            let mut todo = vec![cell.resolved_root.unwrap_or(cell.root)];
-            while let Some(id) = todo.pop() {
-                if seen.insert(id) {
-                    if matches!(&p.graph.nodes[id], Node::Symbol(name) if name == symbol) {
-                        return true;
-                    }
-                    todo.extend(p.graph.nodes[id].children());
-                }
-            }
-            false
+            assumption_symbols(
+                &p.graph,
+                cell.resolved_root.unwrap_or(cell.root),
+                cell.calculation.as_ref(),
+            )
+            .contains(symbol)
         })
         .map(|c| c.id)
         .collect()
