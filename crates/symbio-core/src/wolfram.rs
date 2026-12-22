@@ -3,7 +3,7 @@ mod expression;
 mod syntax;
 
 use crate::{Actor, AppCore, Command, Error, Project, Request, Result, graph::valid_symbol};
-use std::path::Path;
+use std::{fs::File, io::Read, path::Path};
 use syntax::{Item, Kind, arguments, call, group, quoted, string, unsupported};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +13,13 @@ pub enum Format {
 }
 
 impl Format {
+    fn max_bytes(self) -> usize {
+        match self {
+            Self::Notebook => 8 * 1024 * 1024,
+            Self::Source => 1024 * 1024,
+        }
+    }
+
     pub fn from_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?;
         if extension.eq_ignore_ascii_case("nb") {
@@ -35,11 +42,15 @@ pub fn read(path: &Path, format: Format) -> Result<Imported> {
         .file_stem()
         .and_then(|name| name.to_str())
         .unwrap_or("Mathematica");
-    import(&crate::mathjson::read(path)?, format, name)
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take((format.max_bytes() + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    import(&bytes, format, name)
 }
 
 pub fn import(bytes: &[u8], format: Format, name: &str) -> Result<Imported> {
-    if bytes.len() > crate::mathjson::MAX_BYTES {
+    if bytes.len() > format.max_bytes() {
         return Err(Error::Limit);
     }
     let source =
@@ -131,17 +142,14 @@ impl Importer {
                     if let Some(text) = quoted(content) {
                         self.box_input(&string(text), content[0].raw)?;
                     } else if let Some(boxes) = call(content, "BoxData") {
-                        match box_source(boxes) {
-                            Ok(expr) => self.box_input(&expr, content[1].raw)?,
-                            Err(_) => self.skip(content[1].raw),
-                        }
+                        self.box_data(boxes, content[1].raw)?;
                     } else {
                         self.skip(content.first().map_or("", |item| item.raw));
                     }
                 }
                 Some(
                     "Title" | "Subtitle" | "Chapter" | "Section" | "Subsection" | "Subsubsection"
-                    | "Text",
+                    | "Text" | "Item" | "Subitem" | "Subsubitem" | "ItemNumbered",
                 ) => {
                     if let Some(text) = quoted(content) {
                         self.note(&string(text));
@@ -155,6 +163,40 @@ impl Importer {
             }
         }
         Ok(())
+    }
+
+    fn box_data(&mut self, boxes: &[Item<'_>], original: &str) -> Result<()> {
+        // StandardForm can store several input lines as a list of boxes.
+        if let [list] = boxes
+            && let Some(entries) = group(list, '{')
+        {
+            let entries = arguments(entries);
+            for line in entries.split(|part| {
+                quoted(part)
+                    .is_some_and(|s| matches!(s, r"\[IndentingNewLine]" | r"\n" | "\n" | "\r\n"))
+            }) {
+                let pieces = line
+                    .iter()
+                    .map(|part| box_source(part))
+                    .collect::<Result<Vec<_>>>();
+                match pieces {
+                    Ok(pieces) => self.box_input(&pieces.join(" "), original)?,
+                    Err(_) => self.skip(
+                        line.first()
+                            .and_then(|part| part.last())
+                            .map_or(original, |item| item.raw),
+                    ),
+                }
+            }
+            return Ok(());
+        }
+        match box_source(boxes) {
+            Ok(expr) => self.box_input(&expr, original),
+            Err(_) => {
+                self.skip(original);
+                Ok(())
+            }
+        }
     }
 
     fn box_input(&mut self, expression: &str, original: &str) -> Result<()> {
@@ -300,6 +342,24 @@ fn box_source(items: &[Item<'_>]) -> Result<String> {
     if let Some(text) = quoted(items) {
         return Ok(string(text).replace(r"\[IndentingNewLine]", "\n"));
     }
+    if let Some(args) = call(items, "StyleBox")
+        && let [contents, options @ ..] = arguments(args).as_slice()
+        && options.iter().all(|option| {
+            matches!(
+                option.first().map(|item| item.raw),
+                Some(
+                    "FontSize"
+                        | "FontWeight"
+                        | "FontSlant"
+                        | "FontFamily"
+                        | "FontColor"
+                        | "Background"
+                )
+            )
+        })
+    {
+        return box_source(contents);
+    }
     for (head, kind) in [
         ("RowBox", 0),
         ("FractionBox", 1),
@@ -312,7 +372,24 @@ fn box_source(items: &[Item<'_>]) -> Result<String> {
         match (kind, arguments(args).as_slice()) {
             (0, [[list]]) => {
                 let mut boxes = arguments(group(list, '{').ok_or_else(unsupported)?);
-                boxes.retain(|part| quoted(part) != Some(r"\[NoBreak]"));
+                boxes.retain(|part| {
+                    !quoted(part).is_some_and(|part| {
+                        part == r"\[NoBreak]" || part.trim_matches([' ', '\t']).is_empty()
+                    })
+                });
+                if let [prefix, contents] = boxes.as_slice()
+                    && let Some(integral) = integral_box(prefix, contents)?
+                {
+                    return Ok(integral);
+                }
+                if let [prefix, contents] = boxes.as_slice()
+                    && let Some(args) = call(prefix, "SubscriptBox")
+                    && let [sign, variable] = arguments(args).as_slice()
+                    && quoted(sign) == Some(r"\[PartialD]")
+                    && let Some(variable) = quoted(variable).filter(|name| expression::symbol(name))
+                {
+                    return Ok(format!("D[{},{}]", box_source(contents)?, variable));
+                }
                 if let [left, grid, right] = boxes.as_slice()
                     && matches!(
                         (quoted(left), quoted(right)),
@@ -335,6 +412,45 @@ fn box_source(items: &[Item<'_>]) -> Result<String> {
         }
     }
     Err(unsupported())
+}
+
+fn integral_box(prefix: &[Item<'_>], contents: &[Item<'_>]) -> Result<Option<String>> {
+    let limits = if quoted(prefix) == Some(r"\[Integral]") {
+        None
+    } else if let Some(args) = call(prefix, "SubsuperscriptBox")
+        && let [sign, lower, upper] = arguments(args).as_slice()
+        && quoted(sign) == Some(r"\[Integral]")
+    {
+        Some((box_source(lower)?, box_source(upper)?))
+    } else {
+        return Ok(None);
+    };
+    let [row] = call(contents, "RowBox").ok_or_else(unsupported)? else {
+        return Err(unsupported());
+    };
+    let integrand = arguments(group(row, '{').ok_or_else(unsupported)?);
+    let Some((differential, body)) = integrand.split_last() else {
+        return Err(unsupported());
+    };
+    let [row] = call(differential, "RowBox").ok_or_else(unsupported)? else {
+        return Err(unsupported());
+    };
+    let variable = match arguments(group(row, '{').ok_or_else(unsupported)?).as_slice() {
+        [sign, variable] if quoted(sign) == Some(r"\[DifferentialD]") => quoted(variable)
+            .filter(|name| expression::symbol(name))
+            .ok_or_else(unsupported)?,
+        _ => return Err(unsupported()),
+    };
+    let body = body
+        .iter()
+        .map(|part| box_source(part))
+        .collect::<Result<Vec<_>>>()?
+        .join(" ");
+    let spec = match limits {
+        Some((lower, upper)) => format!("{{{variable},{lower},{upper}}}"),
+        None => variable.to_owned(),
+    };
+    Ok(Some(format!("Integrate[{body},{spec}]")))
 }
 
 fn matrix_boxes(items: &[Item<'_>]) -> Result<String> {

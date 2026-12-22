@@ -101,3 +101,46 @@ fn malformed_documents_and_source_without_convertible_input_are_rejected() {
     }
     assert!(wolfram::import(br#"Get["file.wl"]; x /. x -> 1"#, Format::Source, "Code").is_err());
 }
+
+#[test]
+fn multiline_styled_input_and_calculus_templates_keep_formulas_and_notes() {
+    let bytes = br#"Notebook[{
+      Cell["\<\
+A multiline research note with caf\:00e9.
+\>", "Text"],
+      Cell[TextData[{"Measure ", StyleBox["the area", Bold]}], "Item"],
+      Cell[BoxData[{
+        StyleBox[RowBox[{
+          SubsuperscriptBox["\[Integral]", "0", "2"],
+          RowBox[{SuperscriptBox["x", "2"], RowBox[{"\[DifferentialD]", "x"}]}]
+        }], FontSize->16], "\[IndentingNewLine]",
+        RowBox[{SubscriptBox["\[PartialD]", "x"], " ", SuperscriptBox["x", "3"]}],
+        "\[IndentingNewLine]",
+        InterpretationBox["99", Run["ignored"]],
+        "\[IndentingNewLine]",
+        RowBox[{"Echo", "[", RowBox[{"2", "+", "3"}], "]"}]
+      }], "Input"],
+      Cell[BoxData["999"], "Output"]
+    }]"#;
+    let imported = wolfram::import(bytes, Format::Notebook, "Study").unwrap();
+    let s = imported.core.snapshot();
+    assert_eq!(imported.skipped_inputs, 1);
+    assert_eq!(s.cells.len(), 3);
+    assert_eq!(s.cells[0].result_text.as_deref(), Some("8/3"));
+    assert!(s.cells[0].cell.source.contains(r"\int"));
+    assert!(
+        s.cells[0]
+            .cell
+            .note
+            .starts_with("A multiline research note with café.")
+    );
+    assert!(s.cells[0].cell.note.contains("Measure the area"));
+    assert!(s.cells[1].cell.source.contains(r"\frac{d}"));
+    assert!(
+        s.cells[2]
+            .cell
+            .note
+            .contains("Wolfram input requiring manual review")
+    );
+    assert_eq!(s.cells[2].result_text.as_deref(), Some("5"));
+}

@@ -22,7 +22,7 @@ pub(super) fn read(source: &str) -> Result<Vec<Item<'_>>> {
     Reader {
         source,
         offset: 0,
-        budget: 100_000,
+        budget: 300_000,
     }
     .items(None, 0)
 }
@@ -223,8 +223,12 @@ pub(super) fn quoted<'s>(items: &[Item<'s>]) -> Option<&'s str> {
 // Decode the string escapes used in supported text and box fragments. Leave
 // unknown escapes visible, so the expression reader can reject their semantics.
 pub(super) fn string(content: &str) -> String {
+    let content = content
+        .strip_prefix(r"\<")
+        .and_then(|text| text.strip_suffix(r"\>"))
+        .unwrap_or(content);
     let mut out = String::new();
-    let mut chars = content.chars();
+    let mut chars = content.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch != '\\' {
             out.push(ch);
@@ -236,6 +240,30 @@ pub(super) fn string(content: &str) -> String {
             Some('t') => out.push('\t'),
             Some(ch @ ('"' | '\\')) => out.push(ch),
             Some('\n') => {}
+            Some('\r') => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            Some(prefix @ ('.' | ':' | '|')) => {
+                let width = match prefix {
+                    '.' => 2,
+                    ':' => 4,
+                    _ => 6,
+                };
+                let digits: String = chars.clone().take(width).collect();
+                if digits.len() == width
+                    && let Ok(code) = u32::from_str_radix(&digits, 16)
+                    && let Some(character) = char::from_u32(code)
+                    && !character.is_control()
+                {
+                    chars.nth(width - 1);
+                    out.push(character);
+                } else {
+                    out.push('\\');
+                    out.push(prefix);
+                }
+            }
             Some(other) => {
                 out.push('\\');
                 out.push(other);

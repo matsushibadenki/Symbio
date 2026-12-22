@@ -18,7 +18,8 @@ Symbioでは、数式と前提条件を保存し、別のセッションでも�
 | 状態 | Mathematicaの機能 | Symbioの現状と実装候補 |
 | --- | --- | --- |
 | 🟢 [Done] | Notebook `.nb`、Wolfram Language `.wl` と旧形式 `.m` | テキスト形式の入力を選んで開き、対応式をSEGに変換。数式セル、参照、平文メモを新規文書へ保存できる。未対応の入力は件数と抜粋を示す。[NB](https://reference.wolfram.com/language/ref/format/NB.html) · [WLパッケージ](https://reference.wolfram.com/language/ref/menuitem/Package.html) |
-| 🟠 [Next] | ノートブックの構造・組版・入出力 | 現在は代表的な入力ボックスと平文メモに対応。次は添字とテンプレートボックス、見出し・文章の独立セル、元のセル位置付き移行レポートを実装し、実際にMathematicaで保存したノートでも照合する。[Notebookの構造](https://reference.wolfram.com/language/guide/LowLevelNotebookStructure.html) |
+| 🟢 [Done] | 実際に保存されたMathematicaノートの移行検証 | Mathematica 12.1の公開ノートをmacOSの「開く」から読み込み、式・メモを別名保存して確認。Mathematicaの保存済み出力と2式の厳密な結果が一致。複数行のボックス、装飾付き入力、積分・偏微分テンプレートの読み込みを追加。[検証記録](wolfram-import.md#native-verification-with-published-notebooks) |
+| 🟠 [Next] | ノートブックの構造・組版・入出力 | 一般の添字とテンプレートボックス、見出し・文章の独立セル、元のセル位置付き移行レポートを追加する。[Notebookの構造](https://reference.wolfram.com/language/guide/LowLevelNotebookStructure.html) |
 | 🟠 [Next] | `Solve`、`Reduce`、`NSolve` | 分離した実根を参照可能にした後、有理係数の連立一次方程式と不等式を拡張。解集合、パラメータ条件、解なし・不定を交換と保存で検証する。[方程式・連立方程式](https://reference.wolfram.com/language/guide/EquationSolving.html) |
 | 🟠 [Next] | `NIntegrate`、`WorkingPrecision`、複素数 | 現在の厳密有理数とbinary64に、誤差推定付き数値積分、複素数と多倍長、精度・収束条件の記録を追加。特異点、桁落ち、分岐を回帰検証する。[数値計算と精度](https://reference.wolfram.com/language/guide/NumericalEvaluationAndPrecision.html) |
 | 🟠 [Next] | `ContourPlot`、`VectorPlot`、`Manipulate` | 既存の2D・3Dとパラメータ操作を拡張。まず複数曲線、等高線、ベクトル場、図版書き出しを追加し、再描画の条件を保存する。[対話型可視化](https://reference.wolfram.com/language/guide/DynamicVisualization.html) |

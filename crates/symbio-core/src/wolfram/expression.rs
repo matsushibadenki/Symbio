@@ -297,6 +297,8 @@ impl<'s> Parser<'_, 's> {
             return self.graph.intern(node);
         }
         match (head, args) {
+            // Echo[expr] returns expr and displays a separate diagnostic cell.
+            ("Echo", [arg]) => self.nested(arg, depth),
             ("Plus" | "Times", [first, second, rest @ ..]) if rest.len() <= 62 => {
                 let op = if head == "Plus" { '+' } else { '*' };
                 let left = self.nested(first, depth)?;
