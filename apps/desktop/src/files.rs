@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
-use symbio_core::{AppCore, ProjectStore};
+use symbio_core::{AppCore, ProjectStore, wolfram};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -368,7 +368,9 @@ pub async fn open_document(
             .dialog()
             .file()
             .set_title(labels(&app)[0])
+            .add_filter("Symbio / Wolfram Mathematica", &["symbio", "nb", "wl", "m"])
             .add_filter("Symbio", &["symbio"])
+            .add_filter("Wolfram Mathematica", &["nb", "wl", "m"])
             .set_directory(
                 path.as_deref()
                     .and_then(Path::parent)
@@ -382,17 +384,27 @@ pub async fn open_document(
             return Ok(None);
         };
         let path = file.into_path().map_err(|_| error("io_error"))?;
+        let wolfram_format = wolfram::Format::from_path(&path);
         let existing = {
             let state = app.state::<Shared>();
             let session = state.0.lock().map_err(|_| error("internal_error"))?;
             session.check_generation(generation)?;
-            session.document_at(&path)
+            wolfram_format.is_none().then(|| session.document_at(&path)).flatten()
         };
         // Validate and lock a new candidate before touching the open documents.
-        let candidate = if existing.is_none() {
-            Some(Session::load(&path)?)
-        } else {
-            None
+        let (candidate, skipped) = match (wolfram_format, existing) {
+            (Some(format), _) => {
+                let import = wolfram::read(&path, format).map_err(|failure| UiError {
+                    code: "wolfram_import_error".into(),
+                    detail: failure.to_string(),
+                })?;
+                (Some((import.core, None)), import.skipped_inputs)
+            }
+            (None, None) => {
+                let (core, store) = Session::load(&path)?;
+                (Some((core, Some(store))), 0)
+            }
+            _ => (None, 0),
         };
         let out = {
             let state = app.state::<Shared>();
@@ -402,9 +414,11 @@ pub async fn open_document(
             if let Some(id) = existing {
                 session.switch(id)?;
             } else if let Some((core, store)) = candidate {
-                session.add_document(core, Some(store))?;
+                session.add_document(core, store)?;
             }
-            remember(&app, session.path().expect("saved document"));
+            if let Some(path) = session.path() {
+                remember(&app, path);
+            }
             session.snapshot()
         };
         let _ = app.emit("symbio://changed", &out);
@@ -412,6 +426,19 @@ pub async fn open_document(
             let _ = window.hide();
         }
         super::surface3d::document_changed(&app);
+        if skipped > 0 {
+            let locale = app.state::<super::workspace::Workspace>().snapshot().locale;
+            let message = match locale.as_str() {
+                "ja" => format!("変換できなかった入力が{skipped}件あります。ノートの研究メモに抜粋を残しました。"),
+                "zh-CN" => format!("有 {skipped} 条输入未能转换。研究笔记中保留了摘录。"),
+                _ => format!("Could not convert {skipped} inputs. Excerpts are available in the research notes."),
+            };
+            let mut dialog = app.dialog().message(message).title("Wolfram Mathematica");
+            if let Some(window) = app.get_window("main") {
+                dialog = dialog.parent(&window);
+            }
+            dialog.blocking_show();
+        }
         Ok(Some(out))
     })
     .await

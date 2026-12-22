@@ -11,6 +11,21 @@ Symbioでは、数式と前提条件を保存し、別のセッションでも�
 
 以下の各節では、分野別の実装状況と候補を管理する。
 
+## Wolfram Mathematicaとの機能比較
+
+下表の優先度は、この比較で見つかった機能差の中での実装順。移行後の数式を編集、保存、再現検証できることを優先する。
+
+| 状態 | Mathematicaの機能 | Symbioの現状と実装候補 |
+| --- | --- | --- |
+| 🟢 [Done] | Notebook `.nb`、Wolfram Language `.wl` と旧形式 `.m` | テキスト形式の入力を選んで開き、対応式をSEGに変換。数式セル、参照、平文メモを新規文書へ保存できる。未対応の入力は件数と抜粋を示す。[NB](https://reference.wolfram.com/language/ref/format/NB.html) · [WLパッケージ](https://reference.wolfram.com/language/ref/menuitem/Package.html) |
+| 🟠 [Next] | ノートブックの構造・組版・入出力 | 現在は代表的な入力ボックスと平文メモに対応。次は添字とテンプレートボックス、見出し・文章の独立セル、元のセル位置付き移行レポートを実装し、実際にMathematicaで保存したノートでも照合する。[Notebookの構造](https://reference.wolfram.com/language/guide/LowLevelNotebookStructure.html) |
+| 🟠 [Next] | `Solve`、`Reduce`、`NSolve` | 分離した実根を参照可能にした後、有理係数の連立一次方程式と不等式を拡張。解集合、パラメータ条件、解なし・不定を交換と保存で検証する。[方程式・連立方程式](https://reference.wolfram.com/language/guide/EquationSolving.html) |
+| 🟠 [Next] | `NIntegrate`、`WorkingPrecision`、複素数 | 現在の厳密有理数とbinary64に、誤差推定付き数値積分、複素数と多倍長、精度・収束条件の記録を追加。特異点、桁落ち、分岐を回帰検証する。[数値計算と精度](https://reference.wolfram.com/language/guide/NumericalEvaluationAndPrecision.html) |
+| 🟠 [Next] | `ContourPlot`、`VectorPlot`、`Manipulate` | 既存の2D・3Dとパラメータ操作を拡張。まず複数曲線、等高線、ベクトル場、図版書き出しを追加し、再描画の条件を保存する。[対話型可視化](https://reference.wolfram.com/language/guide/DynamicVisualization.html) |
+| 🔴 [Later] | 一般積分、特殊関数、級数・変換 | 対応する厳密積分を増やし、適用条件・特異点・枝の情報を保持。級数、漸近展開、Fourier／Laplace変換は標準的な例から既存CASとの照合を進める。[数学関数](https://www.wolfram.com/language/core-areas/mathematical-functions/) |
+| 🔴 [Later] | `DSolve`、`NDSolve`、最適化、統計、物理量 | ODEの初期値・誤差・再現性を検証してからPDE・疎行列へ拡張。制約付き最適化、確率分布・回帰、単位変換も独立した計算機能として追加する。[方程式ソルバー](https://reference.wolfram.com/language/guide/EquationSolving.html) · [科学計算](https://www.wolfram.com/resources/physics/) |
+| 🔴 [Later] | パターン、評価規則、パッケージ、並列カーネル | 条件付きの書換規則と再現可能な計算レシピから着手。Wolframの名前空間、遅延評価、動的Notebook、バイナリ形式、エクスポートの互換性は個別に扱う。[パターンと変換規則](https://reference.wolfram.com/language/tutorial/PatternsAndTransformationRules.html) · [並列計算](https://reference.wolfram.com/language/guide/ParallelComputing.html) |
+
 ## 01 · 共通表現とデスクトップ基盤
 
 - 🟢 [Done] Rust所有のSEG、不変ノードの構造共有、パーサー、前提条件、限定的な次元検査。
@@ -221,7 +236,6 @@ Symbioでは、数式と前提条件を保存し、別のセッションでも�
 - 🔴 [Later] 区間演算の最初の対象は有理端点と四則演算。ゼロを含む分母と未対応演算の扱いを決め、包含を検証できた結果に保証付きの表示を適用する。
 - 🔴 [Later] Lean 4／Mathlibへの限定エクスポート。まず有理数を含む多項式恒等式を対象に、前提・Lean環境・検査結果を保存し、検査完了した結果をVerifiedとして扱う。
 - 🔴 [Later] AIによる仮説探索・反例探索・既存文献との照合。
-- 🔴 [Later] Wolfram Language／Mathematicaノートブックの限定的移行。
 
 - 🔴 [Later] 手書きジェスチャーから選択済みの部分式に対する変形候補を生成し、適用前に確認できるようにする。
 - 🔴 [Later] 導出と前提を含むLaTeXエクスポート。時系列表示は履歴から状態を再現できる範囲を確立してから進める。分岐マージと協調編集では、前提の競合や依存関係の再検証を扱う。

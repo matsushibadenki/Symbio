@@ -117,6 +117,7 @@ export default {
   "environment_core_source_sha256": "コアソース SHA-256",
   "environment_compiler": "Rustコンパイラ",
   "export_openmath": "選択式をOpenMath XMLで書き出す",
+  "wolfram_import_error": "Mathematicaファイルを読み込めませんでした。",
   "import_openmath": "OpenMathを新しい文書に読み込む",
   "openmath_help": "厳密なOpenMath XMLの部分対応。有理数・スカラー演算と関数・明示的な微分／積分・有限和／積・等式・行列構成・行列式・転置に対応。Symbio専用属性で名前と前提を保持します。未知の辞書や属性、一般の関数適用、その他の行列演算、近似数、XML外部参照は拒否します。既存ファイルは上書きしません。",
   "count_real_roots": "実根の個数",

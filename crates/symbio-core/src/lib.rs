@@ -19,6 +19,7 @@ mod root_count;
 mod storage;
 pub mod structured;
 pub mod substitution;
+pub mod wolfram;
 pub use model::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

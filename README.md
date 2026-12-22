@@ -98,6 +98,18 @@ Opening a new file validates and locks it before adding it. Invalid files, lock 
 
 Saving applies pending expression and note edits. Syntax errors cancel the save, and closing with unsaved changes is blocked. Apply pending edits before switching branches, undoing, redoing or deleting cells. Document Undo/Redo covers the most recent 32 operations in the current session.
 
+## Import a Mathematica notebook
+
+Use **Open** to choose a Wolfram Mathematica `.nb` notebook, `.wl` source file or legacy `.m` source file. Symbio opens supported input in a separate untitled document. Edit the imported formulas and use **Save As** to create a `.symbio` file.
+
+The importer reads UTF-8 text and translates a bounded subset into Symbio formulas. It covers arithmetic, equations, selected elementary functions and calculus, and small rectangular matrices. Earlier scalar and matrix assignments can become cell references. Notebook text and excerpts from skipped inputs appear in research notes. Symbio calculates each imported cell with its own kernel. Package execution, dynamic boxes, saved outputs and styling are outside the import scope.
+
+```sh
+cargo run --locked -p symbio-cli -- import-wolfram study.nb migrated.symbio
+```
+
+See [supported Mathematica inputs](docs/wolfram-import.md) and the [Mathematica comparison](docs/roadmap.md#wolfram-mathematicaとの機能比較).
+
 ## Reading and calculating
 
 The notebook prioritizes typeset definitions and labelled results. Source syntax stays behind each cell's pencil; new cells open their editor automatically. Only the selected cell exposes calculation controls. Selecting an object or a reference reveals its notebook cell. Applying source or running a successful operation returns to the reading view, while invalid drafts keep their editor and hide previous outputs.

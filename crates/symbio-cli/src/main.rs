@@ -101,16 +101,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    if args
-        .first()
-        .is_some_and(|s| matches!(s.as_str(), "import-mathjson" | "import-openmath"))
-        && args.len() == 3
+    if args.first().is_some_and(|s| {
+        matches!(
+            s.as_str(),
+            "import-mathjson" | "import-openmath" | "import-wolfram"
+        )
+    }) && args.len() == 3
     {
-        let bytes = symbio_core::mathjson::read(&args[1])?;
-        let mut core = if args[0] == "import-openmath" {
-            symbio_core::openmath::import(&bytes)?
+        let mut core = if args[0] == "import-wolfram" {
+            let path = std::path::Path::new(&args[1]);
+            let format =
+                symbio_core::wolfram::Format::from_path(path).ok_or("expected .nb, .wl or .m")?;
+            let import = symbio_core::wolfram::read(path, format)?;
+            if import.skipped_inputs > 0 {
+                eprintln!(
+                    "Wolfram inputs requiring manual review: {}",
+                    import.skipped_inputs
+                );
+            }
+            import.core
         } else {
-            symbio_core::mathjson::import(&bytes)?
+            let bytes = symbio_core::mathjson::read(&args[1])?;
+            if args[0] == "import-openmath" {
+                symbio_core::openmath::import(&bytes)?
+            } else {
+                symbio_core::mathjson::import(&bytes)?
+            }
         };
         let mut store = ProjectStore::open(&args[2])?;
         if store.load()?.is_some() {
@@ -143,7 +159,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if args.len() != 2 || !["init", "inspect", "serve"].contains(&args[0].as_str()) {
-        return Err("usage: symbio-cli mcp [--read-project PROJECT [--branch NAME] [--follow-saves]] | research PROVIDER MODEL [LOCAL_BASE_URL] | import-openmath XML NEW_PROJECT | export-openmath PROJECT XML | import-mathjson JSON NEW_PROJECT | export-mathjson PROJECT JSON | init|inspect|serve PROJECT | export-reproduction PROJECT PACKAGE | verify-reproduction PACKAGE [--allow-cas]".into());
+        return Err("usage: symbio-cli mcp [--read-project PROJECT [--branch NAME] [--follow-saves]] | research PROVIDER MODEL [LOCAL_BASE_URL] | import-wolfram FILE NEW_PROJECT | import-openmath XML NEW_PROJECT | export-openmath PROJECT XML | import-mathjson JSON NEW_PROJECT | export-mathjson PROJECT JSON | init|inspect|serve PROJECT | export-reproduction PROJECT PACKAGE | verify-reproduction PACKAGE [--allow-cas]".into());
     }
     let mut store = ProjectStore::open(&args[1])?;
     let project = match store.load()? {

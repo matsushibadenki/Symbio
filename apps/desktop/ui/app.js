@@ -108,7 +108,16 @@ async function action(fn){if(busy||!api)return;busy=true;document.querySelectorA
 async function mutate(command){const s=await invoke('edit',{generation:current.generation,request:{expected_revision:current.revision,actor:'human',command}});accept(s);return s}
 function dockCommand(command){return action(async()=>applyLayout(await invoke('workspace_command',{command,expectedRevision:layout.revision})))}
 function accept(s){const decision=compareDocumentSnapshot(current,s);if(decision==='ignore')return;if(current&&decision!=='replace'&&current.active===s.active&&s.cells.length>current.cells.length&&!current.cells.some(c=>c.id===s.selected))expandedEditors.add(`${s.active_document??s.project_id}:${s.active}:editor-${s.selected}`);if(current?.selected!==s.selected||decision==='replace')revealCell=s.selected;if(decision==='replace'){reproductionReport=null;reproductionPath=null;mathjsonPath=null;openmathPath=null;surface=null;surfaceAxes=null;drafts.clear();notePreviews.clear();expandedEditors.clear();graphEditing=null;keyboard=null;inspection=null;inspectionRequest=null;document.querySelectorAll('dialog').forEach(d=>d.close());}current=s;if(view==='surface' && decision==='replace')syncSurfaceForDocument(s.generation);if(statusKey==='unsaved_changes'&&!s.dirty&&!pendingDrafts()){statusKey='ready';detail=''}if(!busy)render();refreshInspection();}
-async function fileAction(command){await flushDrafts();if(command==='save'&&!current.path)command='save_as';const s=await invoke(command,{generation:current.generation});if(s)accept(s);}
+async function fileAction(command) {
+ await flushDrafts();
+ if (command === 'save' && !current.path) command = 'save_as';
+ const snapshot = await invoke(command, {generation: current.generation});
+ if (!snapshot) return;
+ accept(snapshot);
+ if (command === 'open_document' && !snapshot.path) {
+  applyLayout(await invoke('reveal_notebook', {generation: snapshot.generation}));
+ }
+}
 
 function applyLayout(s){if(layout&&s.revision<=layout.revision)return;layout=s;setLocale(s.locale);if(view==='notebook')revealCell=current?.selected;if(!busy)render();}
 async function refreshInspection() {

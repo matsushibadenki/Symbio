@@ -117,6 +117,7 @@ export default {
   "environment_core_source_sha256": "核心源码 SHA-256",
   "environment_compiler": "Rust编译器",
   "export_openmath": "将所选表达式导出为OpenMath XML",
+  "wolfram_import_error": "无法导入 Mathematica 文件。",
   "import_openmath": "导入OpenMath到新文档",
   "openmath_help": "支持精确OpenMath XML子集：有理数、标量运算与函数、显式微分与积分、有限求和与乘积、等式、矩阵构造、行列式与转置。Symbio专用属性保留名称和假设。拒绝未知字典／属性、一般函数应用、其他矩阵运算、近似数及XML外部引用。不覆盖已有文件。",
   "count_real_roots": "实根个数",

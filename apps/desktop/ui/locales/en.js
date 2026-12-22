@@ -117,6 +117,7 @@ export default {
   "environment_core_source_sha256": "Core source SHA-256",
   "environment_compiler": "Rust compiler",
   "export_openmath": "Export selected expression as OpenMath XML",
+  "wolfram_import_error": "Could not import the Mathematica file.",
   "import_openmath": "Import OpenMath into a new document",
   "openmath_help": "Exact OpenMath XML subset: rational numbers, scalar arithmetic/functions, explicit derivatives/integrals, finite sums/products, equations, matrix constructors, determinants and transposes. Symbio context attribution retains name and assumptions. Unknown dictionaries/attributes, general function application, other matrix arithmetic, approximate numbers and external XML references are rejected. Existing files are never overwritten.",
   "count_real_roots": "Count real roots",
