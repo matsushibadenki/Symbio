@@ -77,6 +77,60 @@ fn exact_integrals_and_bound_variable_scopes() {
     assert!(preview.mathml.contains("<msubsup>"));
 }
 #[test]
+fn high_monomial_and_affine_primitives_use_the_normal_calculation_paths() {
+    let (c, s) = run(r"\int (x^{81}+\cos(x))\,dx", "compute");
+    assert_eq!(
+        c.project().graph.text(root(&s)),
+        "((1/82 * (x ^ 82)) + sin(x))"
+    );
+    let (c, s) = run(r"\sqrt{x+2}", "integrate");
+    let g = &c.project().graph;
+    assert!(g.text(root(&s)).contains("sqrt"));
+    assert_eq!(
+        g.numeric(root(&s), &BTreeMap::from([("x".into(), 2.0)]))
+            .unwrap(),
+        16.0 / 3.0
+    );
+    let (c, s) = run(r"\int_0^2 \sqrt{4-2x}\,dx", "compute");
+    assert_eq!(c.project().graph.text(root(&s)), "8/3");
+    let (c, s) = run(r"\int_0^1 x^{81}\,dx", "compute");
+    assert_eq!(c.project().graph.text(root(&s)), "1/82");
+    let (c, s) = run(r"\int_4^1 (x^2+\ln(x))\,dx", "compute");
+    let value = c
+        .project()
+        .graph
+        .numeric(root(&s), &BTreeMap::new())
+        .unwrap();
+    assert!((value + 18.0 + 4.0 * 4_f64.ln()).abs() < 1e-12);
+}
+
+#[test]
+fn affine_integrals_require_valid_real_endpoints() {
+    let mut g = Graph::default();
+    for source in [
+        r"\int_{-3}^{0}\sqrt{x+2}\,dx",
+        r"\int_0^1\ln(x)\,dx",
+        r"\int_2^0\ln(1-x)\,dx",
+    ] {
+        let id = latex::parse(&mut g, source).unwrap();
+        assert!(
+            matches!(
+                algebra::simplify(&mut g, id, &BTreeMap::new()),
+                Err(Error::Domain(_))
+            ),
+            "{source}"
+        );
+    }
+    let (c, s) = run(r"\int_{0}^{1}\sqrt{2}\,dx", "compute");
+    let value = c
+        .project()
+        .graph
+        .numeric(root(&s), &BTreeMap::new())
+        .unwrap();
+    assert_eq!(value, 2_f64.sqrt());
+}
+
+#[test]
 fn matrix_arithmetic_determinant_inverse_and_transpose() {
     let a = r"\begin{bmatrix}1&2\\3&4\end{bmatrix}";
     let (c, s) = run(&format!("{a}{a}"), "compute");

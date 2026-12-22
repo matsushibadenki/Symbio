@@ -761,13 +761,21 @@ fn execute(p: &mut Project, command: &Command) -> Result<()> {
                         conditions.push("antiderivative; add arbitrary constant C".into());
                     }
                     (
-                        Some(
-                            if matches!(p.graph.nodes[root], graph::Node::Integral { .. }) {
-                                algebra::simplify(&mut p.graph, root, &assumptions)?
-                            } else {
-                                algebra::integrate(&mut p.graph, root, variable)?
-                            },
-                        ),
+                        Some({
+                            let integral =
+                                if matches!(p.graph.nodes[root], graph::Node::Integral { .. }) {
+                                    root
+                                } else {
+                                    p.graph.intern(graph::Node::Integral {
+                                        body: root,
+                                        variable: variable.clone(),
+                                        lower: None,
+                                        upper: None,
+                                    })?
+                                };
+                            structured::shape(&p.graph, integral)?;
+                            algebra::simplify(&mut p.graph, integral, &assumptions)?
+                        }),
                         None,
                         Trust::Symbolic,
                         "exact",

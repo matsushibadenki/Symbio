@@ -6,6 +6,7 @@ use crate::{
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::collections::{BTreeMap, HashMap};
 pub type Assumptions = BTreeMap<String, Assumption>;
+const MAX_MONOMIAL_EXPONENT: u32 = 256;
 fn nonzero(g: &Graph, id: Id, a: &Assumptions) -> bool {
     g.value(id).is_some_and(|v| !v.is_zero())
         || matches!(&g.nodes[id],Node::Symbol(s) if a.get(s).is_some_and(|v| !v.accepts_exact(|bound| Rational::zero().cmp(bound))))
@@ -302,6 +303,7 @@ pub fn simplify(g: &mut Graph, root: Id, a: &Assumptions) -> Result<Id> {
                         g.number(0)?
                     }
                     ("cos" | "exp", _) if g.value(v).is_some_and(|v| v.is_zero()) => g.number(1)?,
+                    ("log", _) if g.value(v).is_some_and(|v| v.is_one()) => g.number(0)?,
                     ("floor", _) if g.value(v).is_some() => g.rat(g.value(v).unwrap().floor())?,
                     ("ceil", _) if g.value(v).is_some() => g.rat(g.value(v).unwrap().ceil())?,
                     ("sqrt", Node::Pow(base, power))
@@ -357,7 +359,13 @@ pub fn simplify(g: &mut Graph, root: Id, a: &Assumptions) -> Result<Id> {
                             }
                             if yv.is_integer() {
                                 let e = yv.to_integer().to_i32().ok_or(Error::Limit)?;
-                                if e.unsigned_abs() > 64 {
+                                let magnitude = e.unsigned_abs();
+                                if magnitude > MAX_MONOMIAL_EXPONENT + 1
+                                    || (magnitude > 64
+                                        && (xv.numer().bits() + xv.denom().bits())
+                                            * u64::from(magnitude)
+                                            > 16_384)
+                                {
                                     return Err(Error::Limit);
                                 }
                                 Some(xv.pow(e))
@@ -617,6 +625,19 @@ pub fn differentiate(g: &mut Graph, id: Id, var: &str, assumptions: &Assumptions
     simplify(g, derivative, assumptions)
 }
 pub fn integrate(g: &mut Graph, id: Id, var: &str) -> Result<Id> {
+    // A single variable power needs one output term and no polynomial expansion.
+    if let Node::Pow(base, exponent) = g.nodes[id]
+        && matches!(&g.nodes[base], Node::Symbol(name) if name == var)
+        && let Some(power) = g
+            .value(exponent)
+            .filter(|power| power.is_integer())
+            .and_then(|power| power.to_u32())
+            .filter(|power| (1..=MAX_MONOMIAL_EXPONENT).contains(power))
+    {
+        let power = power + 1;
+        let terms = BTreeMap::from([(power, Rational::new(1.into(), power.into()))]);
+        return from_polynomial(g, &terms, var);
+    }
     let p = polynomial(g, id, var, 0)?;
     let integral = p
         .into_iter()

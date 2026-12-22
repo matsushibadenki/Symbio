@@ -33,4 +33,17 @@ On macOS, Symbio opened the original `example.nb` from its Open dialog. The note
 
 The native notebook showed the authored calculation and imported research notes. The second cell was computed again in the UI. Save As and readback preserved both formulas, both results, and selected title, heading and plain-text notes. The source checksum stayed identical. This comparison uses the saved Mathematica output cells as the reference. The importer reported 35 other inputs for manual review, including custom functions, external code, and color or interface examples.
 
-A second test used the published `10_Integrals.nb` saved by Mathematica 8.0. The previous build reported no convertible formulas. The updated CLI imported four integrals from their StandardForm boxes. Three displayed a kernel-level unsupported calculation and retained their definitions. The remaining definite integral produced a symbolic result. [Original calculus notebook](https://apmath.github.io/docs/labs/calculus/10_Integrals.nb)
+A second test used the published `10_Integrals.nb` saved by Mathematica 8.0. The previous build reported no convertible formulas. The box-import update recovered four integral definitions. Three displayed a kernel-level unsupported calculation and retained their definitions. The remaining definite integral produced a symbolic result. [Original calculus notebook](https://apmath.github.io/docs/labs/calculus/10_Integrals.nb)
+
+
+## Recalculating the published Integrals notebook
+
+The macOS Tauri Open dialog loaded the same Mathematica 8.0 `10_Integrals.nb` with SHA-256 `ea76e612f1e5c251635a3a1b356c5959c546670ad2d3f72a37b154a220cb38ea`. Save As preserved all four imported formula sources and notes exactly as in the previous import. The source file retained its original checksum. All four imported formulas now produce results. The original file contains input examples without saved output cells. [Original notebook](https://apmath.github.io/docs/labs/calculus/10_Integrals.nb)
+
+| Previously unsupported input | Exact result from the saved Symbio graph | Wolfram reference |
+| --- | --- | --- |
+| Indefinite integral of `x^81 + cos(x)` | `x^82/82 + sin(x) + C` | [Wolfram Alpha, identical antiderivative](https://www.wolframalpha.com/input?i=integrate+x%5E81%2Bcos%28x%29+dx) |
+| Indefinite integral of `sqrt(x+2)` | `(2/3)(x+2)sqrt(x+2) + C` | [Wolfram Alpha, equivalent power form](https://www.wolframalpha.com/input?i=integrate+sqrt%28x%2B2%29+dx) |
+| Definite integral of `x^2 + ln(x)` from 1 to 4 | `18 + 4 ln(4)` after simplification | [Wolfram Alpha, equivalent result 18 + ln(256)](https://www.wolframalpha.com/input?i=integrate+x%5E2%2Bln%28x%29+from+1+to+4) |
+
+The reference was Wolfram Alpha's integral evaluator, which Wolfram documents as using Mathematica's `Integrate` function. SymPy verified exact zero differences between the saved SEG results and the reference expressions on the real comparison domain. Three other inputs still require manual review during import. [Wolfram Integral Calculator](https://www.wolframalpha.com/calculators/integral-calculator)

@@ -12,6 +12,12 @@ Exact substitution is applied before cancellation so singular inputs cannot disa
 
 Saved calculation recipes include exact bindings. Expression, reference and assumption edits replay dependent recipes; Undo/Redo and save/reload preserve them. History records operations and conditions, but does not provide a formal derivation certificate or a complete proof trace.
 
+## Elementary integration
+
+The kernel integrates a single variable power `x^n` directly for positive integer exponents through 256. Linearity allows sums with other supported integrands. The polynomial expansion and root-solving limits remain at degree 32.
+
+The kernel integrates square roots and natural logarithms of a rational affine argument `a*x+b` with nonzero slope. For proper definite integrals, it checks the affine argument at both rational endpoints. The square root permits zero at an endpoint. The natural logarithm requires a positive argument at both ends. Symbolic bounds and improper logarithmic endpoints remain outside these rules.
+
 ## Domains and model roles
 
 An unconfigured variable is **Unspecified**, with no implicit real or complex assumption. The UI lists unconfigured input parameters without silently adding assumptions. Under a real assumption `sqrt(x^2)` can become `abs(x)`; under a nonnegative assumption it can become `x`, and under a nonpositive assumption it can become `−x`. General complex expressions retain branch-sensitive forms when no supported rule applies.

@@ -414,13 +414,13 @@ pub fn reduce(g: &mut Graph, id: Id, a: &Assumptions) -> Result<Id> {
                 if let Some(result) = linear_factor_integral(g, body, &variable, l, u)? {
                     return Ok(result);
                 }
-                let primitive = primitive(g, body, &variable)?;
+                let primitive = primitive(g, body, &variable, Some([l, u]))?;
                 let left = substitute(g, primitive, &variable, l)?;
                 let right = substitute(g, primitive, &variable, u)?;
                 let result = g.intern(Node::Sub(right, left))?;
                 algebra::simplify(g, result, a)
             } else {
-                let primitive = primitive(g, body, &variable)?;
+                let primitive = primitive(g, body, &variable, None)?;
                 algebra::simplify(g, primitive, a)
             }
         }
@@ -705,11 +705,48 @@ fn substitution_product(
     ))?;
     g.intern(Node::Mul(coefficient, result))
 }
-fn primitive(g: &mut Graph, id: Id, var: &str) -> Result<Id> {
+fn primitive(g: &mut Graph, id: Id, var: &str, bounds: Option<[Id; 2]>) -> Result<Id> {
     if let Ok(root) = algebra::integrate(g, id, var) {
         return Ok(root);
     }
     match g.nodes[id].clone() {
+        Node::Call(f, arg) if (f == "sqrt" || f == "log") && g.symbols(arg).contains(var) => {
+            let affine = algebra::polynomial(g, arg, var, 0)?;
+            if affine.keys().next_back() != Some(&1) || affine[&1].is_zero() {
+                return Err(Error::Unsupported(
+                    "integral requires a rational affine argument".into(),
+                ));
+            }
+            let slope = &affine[&1];
+            if let Some(bounds) = bounds {
+                // A nonconstant affine function attains its extrema at the endpoints.
+                for endpoint in bounds {
+                    let value = g.value(endpoint).ok_or_else(|| {
+                        Error::Unsupported(
+                            "rational integration bounds required to check the real domain".into(),
+                        )
+                    })?;
+                    let argument =
+                        slope * value + affine.get(&0).cloned().unwrap_or_else(Rational::zero);
+                    if argument.is_negative() || (f == "log" && argument.is_zero()) {
+                        return Err(Error::Domain(
+                            "integration interval leaves the real domain".into(),
+                        ));
+                    }
+                }
+            }
+            if f == "sqrt" {
+                let coefficient = g.rat(Rational::new(2.into(), 3.into()) / slope)?;
+                let product = g.intern(Node::Mul(arg, id))?;
+                g.intern(Node::Mul(coefficient, product))
+            } else {
+                let one = g.number(1)?;
+                let factor = g.intern(Node::Sub(id, one))?;
+                let product = g.intern(Node::Mul(arg, factor))?;
+                let slope = g.rat(slope.clone())?;
+                g.intern(Node::Div(product, slope))
+            }
+        }
         Node::Call(f, arg)
             if ["sin", "cos", "exp"].contains(&f.as_str())
                 && algebra::polynomial(g, arg, var, 0)
@@ -735,11 +772,11 @@ fn primitive(g: &mut Graph, id: Id, var: &str) -> Result<Id> {
         }
         Node::Mul(x, y) if g.value(x).is_some() || g.value(y).is_some() => {
             let (constant, body) = if g.value(x).is_some() { (x, y) } else { (y, x) };
-            let body = primitive(g, body, var)?;
+            let body = primitive(g, body, var, bounds)?;
             g.intern(Node::Mul(constant, body))
         }
         Node::Div(body, denominator) if g.value(denominator).is_some_and(|v| !v.is_zero()) => {
-            let body = primitive(g, body, var)?;
+            let body = primitive(g, body, var, bounds)?;
             g.intern(Node::Div(body, denominator))
         }
         Node::Mul(x, y)
@@ -839,8 +876,8 @@ fn primitive(g: &mut Graph, id: Id, var: &str) -> Result<Id> {
         }
         Node::Add(x, y) | Node::Sub(x, y) => {
             let sub = matches!(g.nodes[id], Node::Sub(..));
-            let x = primitive(g, x, var)?;
-            let y = primitive(g, y, var)?;
+            let x = primitive(g, x, var, bounds)?;
+            let y = primitive(g, y, var, bounds)?;
             g.intern(if sub {
                 Node::Sub(x, y)
             } else {
@@ -852,7 +889,7 @@ fn primitive(g: &mut Graph, id: Id, var: &str) -> Result<Id> {
             g.intern(Node::Mul(id, x))
         }
         _ => Err(Error::Unsupported(
-            "integral: rational polynomial or sin/cos/exp of rational affine arguments".into(),
+            "integral has no supported exact rule".into(),
         )),
     }
 }
@@ -1070,7 +1107,7 @@ mod affine_primitive_tests {
             let mut g = Graph::default();
             let parsed = crate::parser::parse(&mut g, source).unwrap();
             let root = algebra::simplify(&mut g, parsed, &BTreeMap::new()).unwrap();
-            let antiderivative = primitive(&mut g, root, "x").unwrap();
+            let antiderivative = primitive(&mut g, root, "x", None).unwrap();
             let derivative =
                 algebra::differentiate(&mut g, antiderivative, "x", &BTreeMap::new()).unwrap();
             for x in [-0.7, 0.0, 0.4, 1.2] {
@@ -1095,7 +1132,7 @@ mod affine_primitive_tests {
         ] {
             let mut g = Graph::default();
             let root = crate::parser::parse(&mut g, source).unwrap();
-            assert!(primitive(&mut g, root, "x").is_err());
+            assert!(primitive(&mut g, root, "x", None).is_err());
         }
     }
 }
