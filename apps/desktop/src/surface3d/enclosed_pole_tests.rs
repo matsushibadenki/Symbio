@@ -373,3 +373,151 @@ fn recovery_keeps_both_sides_of_a_pole_and_a_domain_gap() {
     }
     assert_eq!((mesh.masked_cells, mesh.recovered_cells), (0, 256));
 }
+
+// Measure only the lattice columns containing an analytical pole. Counting
+// the entire viewport would hide a completely missing strip.
+fn periodic_measurement(mesh: &Mesh, poles: &[f64], radius: f64) -> (f64, [usize; 2]) {
+    let steps = (mesh.samples + mesh.omitted).isqrt() - 1;
+    let width = 2. * radius / steps as f64;
+    let mut columns = vec![false; steps];
+    for &x in poles {
+        columns[((x + radius) / width).floor() as usize] = true;
+    }
+    let world = |v: &Vertex| [0, 2].map(|i| radius * f64::from(v.position[i]) / 2.);
+    let crosses = |lo: f64, hi: f64| poles.iter().any(|&x| lo <= x && x <= hi);
+    let mut area = 0.;
+    let mut bridges = [0; 2];
+    for face in mesh.triangles.as_chunks::<3>().0 {
+        let [a, b, c] = face.each_ref().map(world);
+        let lo = a[0].min(b[0]).min(c[0]);
+        let hi = a[0].max(b[0]).max(c[0]);
+        if crosses(lo, hi) {
+            bridges[0] += 1;
+        } else if columns[(((lo + hi) / 2. + radius) / width).floor() as usize] {
+            area += cross([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]).abs() / 2.;
+        }
+    }
+    for wire in mesh.lines[..mesh.surface_lines].as_chunks::<2>().0 {
+        let [a, b] = wire.each_ref().map(world);
+        bridges[1] += usize::from(crosses(a[0].min(b[0]), a[0].max(b[0])));
+    }
+    let total = columns.iter().filter(|&&hit| hit).count() as f64 * width * 2. * radius;
+    (area / total, bridges)
+}
+
+#[test]
+fn periodic_poles_follow_frequency_and_phase() {
+    use std::f64::consts::PI;
+    for (function, shift) in [("sin", 0.), ("cos", 0.5)] {
+        let mut graph = Graph::default();
+        let source = format!("y/4+0.00000001/{function}(k*(x-a))^2");
+        let root = symbio_core::parser::parse(&mut graph, &source).unwrap();
+        for (k, a) in [(2., 0.113), (-3., -0.26)] {
+            let params = BTreeMap::from([("k".into(), k), ("a".into(), a)]);
+            let mesh = sample(
+                &graph,
+                root,
+                &BTreeMap::new(),
+                [-5., 5.],
+                [-5., 5.],
+                &params,
+            )
+            .unwrap();
+            let poles: Vec<_> = (-10..=10)
+                .map(|n| a + (f64::from(n) + shift) * PI / k)
+                .filter(|x| x.abs() < 5.)
+                .collect();
+            let (area, bridges) = periodic_measurement(&mesh, &poles, 5.);
+            println!(
+                "{function} k={k} a={a}: {} poles, area {area}, crossings {bridges:?}, restored {}",
+                poles.len(),
+                mesh.recovered_cells
+            );
+            assert_eq!(bridges, [0, 0]);
+            assert!(area > 0.70 && area <= 1.);
+            assert_eq!(mesh.recovered_cells, poles.len() * 128);
+        }
+    }
+}
+
+#[test]
+fn periodic_pair_between_same_sign_corners_is_not_bridged() {
+    let mut graph = Graph::default();
+    let root = symbio_core::parser::parse(&mut graph, "y/4+0.000000000001/sin((x-0.039)^2-0.0004)")
+        .unwrap();
+    let mesh = sample_resolution(
+        &graph,
+        root,
+        128,
+        &BTreeMap::new(),
+        [-5., 5.],
+        [-5., 5.],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let mut poles = vec![0.019, 0.059];
+    for i in 1..=8 {
+        let d = (f64::from(i) * std::f64::consts::PI + 0.0004).sqrt();
+        poles.extend([0.039 - d, 0.039 + d].into_iter().filter(|x| x.abs() < 5.));
+    }
+    let (area, bridges) = periodic_measurement(&mesh, &poles, 5.);
+    println!("quadratic phase: area {area}, crossings {bridges:?}");
+    assert_eq!(bridges, [0, 0]);
+    assert!(area > 0.65);
+}
+
+#[test]
+fn periodic_oblique_poles_respect_independent_axis_ranges_and_other_factors() {
+    let mut graph = Graph::default();
+    let root =
+        symbio_core::parser::parse(&mut graph, "y/4+0.0000000001/(cos(x-2*y)*(x-3.21))").unwrap();
+    let mesh = sample(
+        &graph,
+        root,
+        &BTreeMap::new(),
+        [1., 5.],
+        [-1., 2.],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(mesh.recovered_cells > 0);
+    assert!(mesh.surface_lines > 0);
+    let check = |vertices: &[Vertex]| {
+        let mut sides = vertices.iter().map(|v| {
+            let x = 3. + f64::from(v.position[0]);
+            let y = 0.5 + 0.75 * f64::from(v.position[2]);
+            let phase = x - 2. * y;
+            assert!((x - 3.21).abs() > 1e-9 && phase.cos().abs() > 1e-9);
+            (x > 3.21, (phase / std::f64::consts::PI + 0.5).floor())
+        });
+        let first = sides.next().unwrap();
+        assert!(sides.all(|side| side == first));
+    };
+    for face in mesh.triangles.as_chunks::<3>().0 {
+        check(face);
+    }
+    for wire in mesh.lines[..mesh.surface_lines].as_chunks::<2>().0 {
+        check(wire);
+    }
+}
+
+#[test]
+fn periodic_unsupported_phase_preserves_the_sampled_gap() {
+    let mut graph = Graph::default();
+    let root = symbio_core::parser::parse(&mut graph, "y/4+0.00001/sin(exp(x)-1.13)").unwrap();
+    let mesh = sample(
+        &graph,
+        root,
+        &BTreeMap::new(),
+        [-1., 1.],
+        [-1., 1.],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(mesh.recovered_cells, 0);
+    assert!(mesh.masked_cells > 0);
+    assert_eq!(
+        periodic_measurement(&mesh, &[1.13_f64.ln()], 1.),
+        (0., [0, 0])
+    );
+}

@@ -616,3 +616,20 @@ In the native Tauri window at the same camera position, the two broad white stri
 | ![Two wide strips of missing surface](screenshots/recovered-domain-before.png) | ![Locally restored surface beside each boundary](screenshots/recovered-domain-after.png) |
 
 Recovery uses at most 16×16 subdivisions per candidate cell and a shared limit of 65,536 small tiles per surface. A tile needs four valid samples and a box that excludes zeros of every modeled denominator and domain boundary. Safe exterior edges use the neighboring mesh's interpolation. Accepted vertices contribute their actual heights to the displayed scale. Tests also cover a pole on the lattice (`1/x`), an oblique pole, an even-order pole, axis assumptions and holes inside an original triangle. When a required boundary cannot be bounded, its cell stays masked.
+
+## Periodic poles in surface plots
+
+The Rust mesh tests use the xy projection of the actual surface triangles and the wire segments before the floor grid and axes are appended. Each case uses [−5, 5]² and a final 129×129 lattice. The area denominator includes **only** the columns containing an analytical pole. A triangle touching or crossing a pole counts as a crossing and contributes no retained area. Each column counts once, even if it contains two poles.
+
+For `y/4 + 0.00000001 / f(k*(x-a))^2`, the test changes the bindings on the same expression graph. It enumerates the poles independently at x = a + nπ/k for sine and x = a + (n + ½)π/k for cosine. Before the change, the first sine case drew none of the affected columns.
+
+| f | k | a | Poles | Partially restored cells | Area retained | Crossing triangles / wires |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sin | 2 | 0.113 | 7 | 896 | 87.50% | 0 / 0 |
+| sin | −3 | −0.26 | 10 | 1,280 | 75.00% | 0 / 0 |
+| cos | 2 | 0.113 | 6 | 768 | 85.42% | 0 / 0 |
+| cos | −3 | −0.26 | 10 | 1,280 | 75.00% | 0 / 0 |
+
+For `y/4 + 0.000000000001 / sin((x-0.039)^2-0.0004)`, two poles at x = 0.019 and 0.059 lie in the column [0, 0.078125]. The corners agree in sign. Before the change, 256 triangles and 32 wires crossed poles. After the change both counts are zero and the mesh retains 73.44% of the area across all affected columns.
+
+The renderer bounds the polynomial phase over each box and tests whether its range divided by π contains an integer (sine) or a half-integer (cosine). It uses the existing subdivision budget. Dense or unresolved regions may remain open. This is a mesh regression, not a guarantee for arbitrary expressions or a native GPU appearance check.

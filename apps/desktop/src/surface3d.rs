@@ -490,6 +490,8 @@ fn sample_resolution(
         }
     };
     let lattice_range = [min, max];
+    let periodic =
+        pole_mask::recovery::PeriodicPoles::new(graph, &factors, parameters, [x_range, y_range]);
     let mut heights = lattice_range;
     let mut interior_patches = Vec::new();
     let mut ridge_patches = Vec::new();
@@ -509,7 +511,13 @@ fn sample_resolution(
                 values[(i + 1) * n + j],
                 values[(i + 1) * n + j + 1],
             ];
-            if pole_cells[i * steps + j] || edges.iter().any(|e| e.probes.contains(&None)) {
+            if pole_cells[i * steps + j]
+                || edges.iter().any(|e| e.probes.contains(&None))
+                || periodic.touches(
+                    vertex(i as f64, j as f64, min, lattice_range),
+                    vertex((i + 1) as f64, (j + 1) as f64, min, lattice_range),
+                )
+            {
                 if steps == STEPS && count == n * n {
                     return sample_resolution(
                         graph,
@@ -668,6 +676,7 @@ fn sample_resolution(
             parameters,
             [x_range, y_range],
             assumptions,
+            periodic,
         )
     {
         let subdivisions = pole_mask::recovery::subdivisions(candidates.len());
@@ -2298,7 +2307,7 @@ mod interior_curvature_tests {
     }
 
     #[test]
-    fn unbounded_domain_test_leaves_the_original_gap_open() {
+    fn sine_pole_recovers_both_sides_without_filling_the_gap() {
         let mut graph = Graph::default();
         let root = symbio_core::parser::parse(&mut graph, "y/4+0.00001/sin(x-0.113)").unwrap();
         let mesh = sample(
@@ -2310,8 +2319,10 @@ mod interior_curvature_tests {
             &BTreeMap::new(),
         )
         .unwrap();
-        assert_eq!(mesh.recovered_cells, 0);
-        assert!(mesh.masked_cells > 0);
+        assert_eq!((mesh.recovered_cells, mesh.masked_cells), (128, 0));
+        for x in [0.111, 0.115] {
+            assert!(height_at(&mesh, [2. * x, 0.]).is_some());
+        }
         assert!(height_at(&mesh, [2. * 0.113, 0.]).is_none());
     }
 

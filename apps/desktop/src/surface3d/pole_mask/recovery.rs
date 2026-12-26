@@ -2,7 +2,7 @@
 //! keeps each continuous domain argument on one side of its boundary.
 use super::{
     Graph, Id, Node, Vertex, polynomial,
-    quartic::{Bounds, Quartic},
+    quartic::{Bounds, Periodic, Quartic},
 };
 use crate::surface3d::{
     edges::Edge,
@@ -11,8 +11,49 @@ use crate::surface3d::{
 use std::collections::{BTreeMap, BTreeSet};
 use symbio_core::Assumption;
 
+// Check these factors before emitting any geometry: two poles between
+// adjacent samples need not change the sign of the divisor at the corners.
+pub(in crate::surface3d) struct PeriodicPoles(BTreeMap<Id, Periodic>);
+
+impl PeriodicPoles {
+    pub(in crate::surface3d) fn new(
+        graph: &Graph,
+        factors: &[Id],
+        parameters: &BTreeMap<String, f64>,
+        ranges: [[f64; 2]; 2],
+    ) -> Self {
+        Self(
+            factors
+                .iter()
+                .filter_map(|&id| {
+                    let Node::Call(f, arg) = &graph.nodes[id] else {
+                        return None;
+                    };
+                    if !matches!(f.as_str(), "sin" | "cos") {
+                        return None;
+                    }
+                    let p = polynomial::read(graph, *arg, parameters)?;
+                    Some((id, Periodic::new(p, ranges, f == "cos")?))
+                })
+                .collect(),
+        )
+    }
+
+    pub(in crate::surface3d) fn touches(&self, a: Vertex, b: Vertex) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        self.may_vanish(Bounds::of([a, b]))
+    }
+
+    fn may_vanish(&self, bounds: Bounds) -> bool {
+        self.0.values().any(|phase| phase.may_vanish(bounds))
+    }
+}
+
 pub(in crate::surface3d) struct DomainGuard {
     boundaries: Vec<Quartic>,
+    periodic: PeriodicPoles,
     excluded_axis_zero: [Option<f64>; 2],
 }
 
@@ -24,6 +65,7 @@ impl DomainGuard {
         parameters: &BTreeMap<String, f64>,
         ranges: [[f64; 2]; 2],
         assumptions: &BTreeMap<String, Assumption>,
+        periodic: PeriodicPoles,
     ) -> Option<Self> {
         let mut boundaries: BTreeSet<Id> = factors.iter().copied().collect();
         let mut seen = BTreeSet::new();
@@ -58,6 +100,9 @@ impl DomainGuard {
         }
         let mut guards = Vec::new();
         for id in boundaries {
+            if periodic.0.contains_key(&id) {
+                continue;
+            }
             // A denominator sqrt(p) vanishes only where p vanishes.
             let id = match &graph.nodes[id] {
                 Node::Call(f, arg) if f == "sqrt" => *arg,
@@ -75,6 +120,7 @@ impl DomainGuard {
         });
         Some(Self {
             boundaries: guards,
+            periodic,
             excluded_axis_zero,
         })
     }
@@ -87,7 +133,7 @@ impl DomainGuard {
             }
         }
         let bounds = Bounds::of([a, b]);
-        self.boundaries.iter().all(|q| !q.may_vanish(bounds))
+        self.boundaries.iter().all(|q| !q.may_vanish(bounds)) && !self.periodic.may_vanish(bounds)
     }
 }
 

@@ -116,6 +116,15 @@ fn axis_powers(range: [f64; 2]) -> Option<[[Rational; 5]; 5]> {
 
 impl Quartic {
     pub(super) fn new(p: Polynomial, x: [f64; 2], y: [f64; 2]) -> Option<Self> {
+        let transformed = Self::transform(p, x, y)?;
+        let scale = transformed.terms.values().map(Signed::abs).max()?;
+        if scale.is_zero() {
+            return None;
+        }
+        Self::with_scale(transformed, scale)
+    }
+
+    fn transform(p: Polynomial, x: [f64; 2], y: [f64; 2]) -> Option<Polynomial> {
         let xs = axis_powers(x)?;
         let ys = axis_powers(y)?;
         let mut transformed = Polynomial::default();
@@ -126,10 +135,10 @@ impl Quartic {
                 }
             }
         }
-        let scale = transformed.terms.values().map(Signed::abs).max()?;
-        if scale.is_zero() {
-            return None;
-        }
+        Some(transformed)
+    }
+
+    fn with_scale(transformed: Polynomial, scale: Rational) -> Option<Self> {
         let mut terms = Vec::new();
         for ((x, y), value) in transformed.terms {
             if !value.is_zero() {
@@ -147,7 +156,11 @@ impl Quartic {
         Some(Self(terms))
     }
 
-    pub(super) fn may_vanish(&self, Bounds([x, y]): Bounds) -> bool {
+    pub(super) fn may_vanish(&self, bounds: Bounds) -> bool {
+        self.may_contain(bounds, Interval::contains_zero)
+    }
+
+    fn may_contain(&self, Bounds([x, y]): Bounds, hit: impl Fn(Interval) -> bool) -> bool {
         let xs = x.powers();
         let ys = y.powers();
         let evaluate = |xs: [Interval; 5], ys: [Interval; 5]| {
@@ -155,8 +168,11 @@ impl Quartic {
                 sum.add(t.coefficient.mul(xs[t.x]).mul(ys[t.y]))
             })
         };
-        if !evaluate(xs, ys).contains_zero() {
+        if !hit(evaluate(xs, ys)) {
             return false;
+        }
+        if self.0.iter().all(|t| t.x + t.y <= 1) {
+            return true;
         }
 
         // Re-expand at the box center before bounding each displacement.
@@ -181,6 +197,39 @@ impl Quartic {
                 bound = bound.add(c.mul(dx[i]).mul(dy[j]));
             }
         }
-        bound.contains_zero()
+        hit(bound)
+    }
+}
+
+/// Zeros occur at phase / π = n (sine) or n + 1/2 (cosine).
+/// Test a whole interval in constant time, even across many periods.
+pub(super) struct Periodic {
+    phase: Quartic,
+    offset: f64,
+}
+
+impl Periodic {
+    pub(super) fn new(p: Polynomial, ranges: [[f64; 2]; 2], cosine: bool) -> Option<Self> {
+        let phase = Quartic::transform(p, ranges[0], ranges[1])?;
+        // Unlike a zero test on a polynomial, the absolute scale matters here.
+        let phase = Quartic::with_scale(phase, Rational::one())?;
+        Some(Self {
+            phase,
+            offset: if cosine { -0.5 } else { 0. },
+        })
+    }
+
+    pub(super) fn may_vanish(&self, bounds: Bounds) -> bool {
+        let reciprocal = std::f64::consts::FRAC_1_PI;
+        let inverse_pi = Interval {
+            lo: reciprocal.next_down(),
+            hi: reciprocal.next_up(),
+        };
+        self.phase.may_contain(bounds, |phase| {
+            let periods = phase.mul(inverse_pi).add(Interval::point(self.offset));
+            !periods.lo.is_finite()
+                || !periods.hi.is_finite()
+                || periods.lo.ceil() <= periods.hi.floor()
+        })
     }
 }
