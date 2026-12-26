@@ -12,7 +12,7 @@ mod workspace;
 use files::{DocumentSnapshot as Snapshot, Session};
 use serde::Serialize;
 use std::sync::Mutex;
-use symbio_core::{AppCore, Project, ProjectStore, Request};
+use symbio_core::Request;
 use tauri::{Emitter, Manager};
 struct Shared(Mutex<Session>);
 #[derive(Default)]
@@ -135,7 +135,9 @@ async fn reveal_notebook(
     webview: tauri::Webview,
     generation: u64,
 ) -> Result<layout::LayoutState, UiError> {
-    authorize(&webview)?;
+    if webview.label() != "recovery" {
+        authorize(&webview)?;
+    }
     let app = webview.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         // Dialog focus/resize events may briefly occupy the native dock controller.
@@ -238,7 +240,7 @@ async fn edit(
         {
             return Err(error("draft_pending"));
         }
-        session.core.apply(request)?;
+        session.apply(request)?;
         let snapshot = session.snapshot();
         let _ = app.emit("symbio://changed", &snapshot);
         drop(session);
@@ -476,19 +478,12 @@ fn main() {
             } else {
                 return Err("usage: symbio-desktop [--project /path/project.symbio]".into());
             };
-            let mut store = ProjectStore::open(path)?;
-            let project = match store.load()? {
-                Some(p) => p,
-                None => {
-                    let p = Project::new("Polynomial study")?;
-                    store.save(&p)?;
-                    p
-                }
-            };
-            app.manage(Shared(Mutex::new(Session::new(
-                AppCore::new(project)?,
-                store,
-            ))));
+            let recovery = files::recovery::root(app.handle())?;
+            app.manage(Shared(Mutex::new(Session::startup(
+                &path,
+                !args.is_empty(),
+                recovery,
+            )?)));
             let path = std::env::var_os("SYMBIO_LAYOUT_PATH")
                 .map(std::path::PathBuf::from)
                 .unwrap_or(app.path().app_config_dir()?.join("dock-layout.json"));
@@ -525,6 +520,9 @@ fn main() {
             files::new_document,
             files::open_document,
             files::save_as,
+            files::recovery::show_recovery,
+            files::recovery::recovery_documents,
+            files::recovery::restore_document,
             cas_settings::cas_state,
             cas_settings::configure_cas,
             files::export_reproduction,
@@ -543,7 +541,7 @@ fn main() {
             workspace::panel_drag
         ])
         .on_window_event(|window, event| {
-            if window.label() == "comparison" {
+            if matches!(window.label(), "comparison" | "recovery") {
                 return;
             }
             if window.label() == "dependencies" {

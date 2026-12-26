@@ -117,7 +117,13 @@ The default and Reset workspace now use Objects / wide Notebook–3D tab group /
 - Native Japanese/macOS at 1280×800: keep the original workspace and two untitled documents open; add e1=x² to document 2; activate empty document 3 without saving; switch back to document 2 and recover its equation and enabled Undo. Undo clears only that document; Redo restores e1. The picker lists all three documents and marks modified / untitled state.
 - Native testing exposed that the predefined AppKit Quit menu bypassed Tauri's `ExitRequested` event. The replacement menu command now routes through `AppHandle::exit`. Repeating ⌘Q while empty document 3 is active and modified document 2 is inactive leaves the app running and displays the save-before-exit message. This validates the custom Quit menu, not forced OS termination.
 - Close modified document 2 → Cancel preserves its equation and document entry. Save it to a temporary file, close it, then close empty document 3: the original workspace remains at revision 45 with its calculations. A screenshot confirmed the compact title/picker/close control fits beside the existing toolbar actions.
-- The document set is retained only in memory; full session recovery and Save All remain future work. Camera/range/layout remain shared view settings. Other operating systems, other locale layouts and long-running 16-document workloads were not exercised natively.
+- The document picker retains the open set in memory. Camera, range and layout remain shared view settings. Other operating systems, other locale layouts and long-running 16-document workloads were not exercised in this check.
+
+## Document recovery after a force quit
+
+- In a separate macOS Tauri test instance, edited an existing document, created an untitled document, and added and calculated a formula there. Both documents had a recovery checkpoint before the test process was force-quit.
+- Edited the original file externally before restart. **Document Recovery** opened automatically and listed both checkpoints. Restoring each produced a separate unsaved document. The untitled document's formula and result reappeared in the notebook. The externally edited file was still openable and matched its external version byte for byte after both restores.
+- The Rust regression tests also cover recovery from a second interruption, Save As and checkpoint removal, a corrupt original at startup, and retry after a failed checkpoint. The native check used Japanese on macOS.
 
 ## Research reading flow and progressive controls · 2026-10-25
 

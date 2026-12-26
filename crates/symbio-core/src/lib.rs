@@ -300,6 +300,10 @@ impl AppCore {
     pub fn mark_saved(&mut self) {
         self.saved = serde_json::to_vec(&self.project).expect("serializable project");
     }
+    /// A recovered project has no saved baseline at its new location.
+    pub fn mark_unsaved(&mut self) {
+        self.saved.clear();
+    }
     pub fn dirty(&self) -> bool {
         serde_json::to_vec(&self.project).is_ok_and(|b| b != self.saved)
     }

@@ -1,11 +1,14 @@
 //! Native file dialogs; the shared Rust session owns the active document and lock.
+pub mod recovery;
+
 use super::{Drafts, Shared, UiError, authorize, error};
 use serde::Serialize;
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
-use symbio_core::{AppCore, ProjectStore, wolfram};
+use symbio_core::{AppCore, Project, ProjectStore, Request, wolfram};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -16,6 +19,12 @@ pub struct Session {
     active_document: u64,
     next_document: u64,
     retained: Vec<RetainedDocument>,
+    recovery: Option<Recovery>,
+    recovery_failures: BTreeSet<u64>,
+}
+struct Recovery {
+    root: PathBuf,
+    journal: Option<recovery::Journal>,
 }
 const MAX_DOCUMENTS: usize = 16;
 struct RetainedDocument {
@@ -38,17 +47,111 @@ pub struct DocumentSnapshot {
     path: Option<String>,
     active_document: u64,
     documents: Vec<DocumentSummary>,
+    recovery_failed: bool,
 }
 impl Session {
-    pub fn new(core: AppCore, store: ProjectStore) -> Self {
+    fn new(core: AppCore, store: Option<ProjectStore>) -> Self {
         Self {
             core,
-            store: Some(store),
+            store,
             generation: 1,
             active_document: 1,
             next_document: 2,
             retained: vec![],
+            recovery: None,
+            recovery_failures: BTreeSet::new(),
         }
+    }
+    pub fn startup(
+        path: &Path,
+        explicit: bool,
+        recovery_root: PathBuf,
+    ) -> symbio_core::Result<Self> {
+        let open = || {
+            let mut store = ProjectStore::open(path)?;
+            let project = match store.load()? {
+                Some(project) => project,
+                None => {
+                    let project = Project::new("Polynomial study")?;
+                    store.save(&project)?;
+                    project
+                }
+            };
+            Ok(Self::new(AppCore::new(project)?, Some(store)))
+        };
+        let session = match open() {
+            Ok(session) => session,
+            Err(e) if !explicit => {
+                eprintln!("Could not load startup project {}: {e}", path.display());
+                Self::new(AppCore::new(Project::empty("Untitled")?)?, None)
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(session.with_recovery(recovery_root))
+    }
+    fn with_recovery(mut self, root: PathBuf) -> Self {
+        self.recovery = Some(Recovery {
+            root,
+            journal: None,
+        });
+        self
+    }
+    pub fn apply(&mut self, request: Request) -> Result<(), UiError> {
+        let snapshot = self.core.apply(request)?;
+        self.checkpoint(snapshot.dirty);
+        Ok(())
+    }
+    fn checkpoint(&mut self, dirty: bool) {
+        let Some(recovery) = &mut self.recovery else {
+            return;
+        };
+        let result = if dirty {
+            let path = self.store.as_ref().map(ProjectStore::path);
+            (|| {
+                if recovery.journal.is_none() {
+                    recovery.journal = Some(recovery::Journal::create(&recovery.root)?);
+                }
+                if let Some(journal) = &recovery.journal {
+                    journal.write(self.active_document, path, self.core.project())?;
+                }
+                Ok(())
+            })()
+        } else {
+            recovery
+                .journal
+                .as_ref()
+                .map_or(Ok(()), |journal| journal.clear(self.active_document))
+        };
+        match result {
+            Ok(()) => {
+                self.recovery_failures.remove(&self.active_document);
+            }
+            Err(e) => {
+                self.recovery_failures.insert(self.active_document);
+                eprintln!(
+                    "Recovery checkpoint for document {}: {e}",
+                    self.active_document
+                );
+            }
+        }
+    }
+    fn restore(&mut self, journal: &str, document: u64) -> Result<(), UiError> {
+        let recovery = self
+            .recovery
+            .as_ref()
+            .ok_or_else(|| error("internal_error"))?;
+        let (claim, record) = recovery::Claim::open(&recovery.root, journal, document)
+            .map_err(|e| recovery::ui_error("recovery_unavailable", e))?;
+        let mut core = AppCore::new(record.project)?;
+        core.mark_unsaved();
+        self.add_document(core, None)?;
+        // The source remains available if the replacement could not be written.
+        if !self.recovery_failures.contains(&self.active_document)
+            && let Err(e) = claim.clear()
+        {
+            eprintln!("Could not retire restored checkpoint: {e}");
+        }
+        Ok(())
     }
     fn path(&self) -> Option<&Path> {
         self.store.as_ref().map(ProjectStore::path)
@@ -93,6 +196,7 @@ impl Session {
             path: self.path().map(|p| p.to_string_lossy().into_owned()),
             active_document: self.active_document,
             documents: self.documents(),
+            recovery_failed: !self.recovery_failures.is_empty(),
         }
     }
     pub fn generation(&self) -> u64 {
@@ -111,6 +215,7 @@ impl Session {
             .ok_or_else(|| error("save_as_required"))?
             .save(self.core.project())?;
         self.core.mark_saved();
+        self.checkpoint(false);
         Ok(())
     }
     fn load(path: &Path) -> Result<(AppCore, ProjectStore), UiError> {
@@ -138,6 +243,7 @@ impl Session {
         self.active_document = self.next_document;
         self.next_document = next_id;
         self.generation = next;
+        self.checkpoint(self.core.dirty());
         Ok(())
     }
     fn switch(&mut self, id: u64) -> Result<(), UiError> {
@@ -158,6 +264,9 @@ impl Session {
         std::mem::swap(&mut self.store, &mut target.store);
         std::mem::swap(&mut self.active_document, &mut target.id);
         self.generation = next;
+        if self.recovery_failures.contains(&id) {
+            self.checkpoint(self.core.dirty());
+        }
         Ok(())
     }
     fn close_active(&mut self, blank_name: &str) -> Result<(), UiError> {
@@ -181,6 +290,8 @@ impl Session {
         } else {
             self.retained.pop().unwrap()
         };
+        self.checkpoint(false);
+        self.recovery_failures.remove(&self.active_document);
         self.core = target.core;
         self.store = target.store;
         self.active_document = target.id;
@@ -201,6 +312,7 @@ impl Session {
         self.store = Some(destination);
         self.generation = next;
         self.core.mark_saved();
+        self.checkpoint(false);
         Ok(())
     }
 }
@@ -674,16 +786,134 @@ mod tests {
         let mut store = ProjectStore::open(dir.join("original.symbio")).unwrap();
         let project = Project::new("Original").unwrap();
         store.save(&project).unwrap();
-        Session::new(AppCore::new(project).unwrap(), store)
+        Session::new(AppCore::new(project).unwrap(), Some(store))
     }
     fn rename(s: &mut Session, name: &str) {
-        s.core
-            .apply(Request {
+        s.apply(Request {
+            expected_revision: s.core.project().revision,
+            actor: symbio_core::model::Actor::Human,
+            command: Command::Rename { name: name.into() },
+        })
+        .unwrap();
+    }
+    #[test]
+    fn recovery_restores_untitled_and_inactive_documents_without_touching_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recovery");
+        let original = dir.path().join("original.symbio");
+        let mut s = session(dir.path()).with_recovery(root.clone());
+        rename(&mut s, "Inactive study");
+        let inactive = serde_json::to_value(s.core.project()).unwrap();
+        s.add_document(
+            AppCore::new(Project::empty("Untitled study").unwrap()).unwrap(),
+            None,
+        )
+        .unwrap();
+        for command in [
+            Command::DefineLatex {
+                id: None,
+                name: "f".into(),
+                source: "\\frac{1}{3}+2".into(),
+            },
+            Command::Transform {
+                id: 1,
+                operation: "compute".into(),
+                variable: "x".into(),
+                max_width: None,
+                bindings: Default::default(),
+            },
+            Command::Note {
+                id: 1,
+                text: "Applied research note".into(),
+            },
+        ] {
+            s.apply(Request {
                 expected_revision: s.core.project().revision,
                 actor: symbio_core::model::Actor::Human,
-                command: Command::Rename { name: name.into() },
+                command,
             })
             .unwrap();
+        }
+        let untitled = serde_json::to_value(s.core.project()).unwrap();
+        assert!(!s.snapshot().recovery_failed);
+        assert!(recovery::entries(&root).unwrap().is_empty());
+        drop(s);
+
+        let (_, mut store) = Session::load(&original).unwrap();
+        store.save(&Project::new("External edit").unwrap()).unwrap();
+        drop(store);
+        let external = std::fs::read(&original).unwrap();
+        let entries = recovery::entries(&root).unwrap();
+        assert_eq!(entries.len(), 2);
+        let mut s = Session::startup(&original, false, root.clone()).unwrap();
+        assert_eq!(s.core.project().name, "External edit");
+        for (id, expected) in [(2, untitled), (1, inactive)] {
+            let entry = entries.iter().find(|entry| entry.document == id).unwrap();
+            s.restore(&entry.journal, entry.document).unwrap();
+            assert!(s.core.dirty());
+            assert!(s.path().is_none());
+            assert_eq!(s.save().unwrap_err().code, "save_as_required");
+            assert_eq!(serde_json::to_value(s.core.project()).unwrap(), expected);
+            let destination = dir.path().join(format!("recovered-{id}.symbio"));
+            s.save_as(&destination).unwrap();
+            assert!(!s.core.dirty());
+            assert_eq!(
+                serde_json::to_value(ProjectStore::read_snapshot(destination).unwrap()).unwrap(),
+                expected
+            );
+            assert_eq!(std::fs::read(&original).unwrap(), external);
+        }
+        drop(s);
+        assert!(recovery::entries(&root).unwrap().is_empty());
+    }
+    #[test]
+    fn failed_original_save_keeps_recovery_and_corrupt_startup_opens_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recovery");
+        let original = dir.path().join("original.symbio");
+        let mut s = session(dir.path()).with_recovery(root.clone());
+        rename(&mut s, "First edit");
+        s.save().unwrap();
+        rename(&mut s, "Latest edit");
+        std::fs::write(&original, b"unreadable external edit").unwrap();
+        assert_eq!(s.save().unwrap_err().code, "external_change");
+        drop(s);
+        assert!(Session::startup(&original, true, root.clone()).is_err());
+        let mut s = Session::startup(&original, false, root.clone()).unwrap();
+        assert!(s.path().is_none());
+        assert!(!s.core.dirty());
+        let entries = recovery::entries(&root).unwrap();
+        let [entry] = entries.as_slice() else {
+            panic!("expected one pending checkpoint")
+        };
+        s.restore(&entry.journal, entry.document).unwrap();
+        assert_eq!(s.core.project().name, "Latest edit");
+        assert_eq!(
+            std::fs::read(original).unwrap(),
+            b"unreadable external edit"
+        );
+        // Restoration itself is checkpointed so another crash is recoverable.
+        drop(s);
+        let entries = recovery::entries(&root).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_ne!(entries[0].journal, entry.journal);
+    }
+    #[test]
+    fn checkpoint_failure_keeps_applied_edits_and_retries_on_the_next_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recovery");
+        std::fs::write(&root, b"blocks recovery directory creation").unwrap();
+        let mut s = session(dir.path()).with_recovery(root.clone());
+        rename(&mut s, "Applied despite recovery failure");
+        assert!(s.snapshot().recovery_failed);
+        assert!(s.core.dirty());
+        assert_eq!(s.core.project().name, "Applied despite recovery failure");
+
+        std::fs::remove_file(&root).unwrap();
+        rename(&mut s, "Recovery retried");
+        assert!(!s.snapshot().recovery_failed);
+        drop(s);
+        assert_eq!(recovery::entries(&root).unwrap().len(), 1);
     }
     #[test]
     fn save_as_preserves_source_and_undo_then_saves_to_new_location() {
